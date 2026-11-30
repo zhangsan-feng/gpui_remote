@@ -18,6 +18,7 @@ mod ssh;
 mod ssh_server;
 pub mod storage;
 mod theme;
+mod window;
 
 use std::sync::{Arc, LazyLock};
 use storage::Storage;

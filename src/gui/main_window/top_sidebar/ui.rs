@@ -57,6 +57,7 @@ impl AppTitleBar {
             .hover(move |style| style.bg(hover_color))
             .on_click(cx.listener(|_, _, window, _| {
                 log::debug!("Main window custom close clicked: action=remove_window");
+                super::super::core::record_window_settings(window);
                 window.remove_window();
                 log::debug!("Main window custom close handled: action=remove_window");
             }))

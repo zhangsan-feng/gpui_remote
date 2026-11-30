@@ -15,12 +15,13 @@ mod terminal_render {
     };
 
     use super::super::{
-        CopyTerminal, TERMINAL_FONT_FAMILY, TerminalView,
+        CopyTerminal, TERMINAL_FONT_FAMILY, TERMINAL_TEXT_LEFT_PADDING,
+        TERMINAL_TEXT_RIGHT_PADDING, TerminalView,
         internal::{TerminalPoint, buffer_row, nearest_character_column, selected_fragments},
     };
     use super::highlight::{Highlight, frame_highlights};
 
-    pub(super) const GUTTER_WIDTH: f32 = 116.0;
+    pub(super) const GUTTER_WIDTH: f32 = 132.0;
 
     // ANSI order: black, red, green, yellow, blue, magenta, cyan, white, then bright variants.
     const ANSI_LIGHT: [u32; 16] = [
@@ -165,8 +166,8 @@ mod terminal_render {
                             .h_full()
                             .flex_1()
                             .min_w_0()
-                            .pl_2()
-                            .pr_3()
+                            .pl(px(TERMINAL_TEXT_LEFT_PADDING))
+                            .pr(px(TERMINAL_TEXT_RIGHT_PADDING))
                             .cursor_text()
                             .overflow_hidden()
                             .on_prepaint(move |bounds, _, _| text_bounds_writer.set(bounds))
@@ -191,12 +192,34 @@ mod terminal_render {
             div()
                 .id("terminal-scroll-area")
                 .relative()
+                .flex()
                 .flex_1()
                 .w_full()
                 .overflow_hidden()
-                .child(terminal_list)
+                .child(
+                    div()
+                        .h_full()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .child(terminal_list)
+                        .on_prepaint(move |bounds, _, cx| {
+                            let text_width = bounds.size.width
+                                - px(GUTTER_WIDTH
+                                    + TERMINAL_TEXT_LEFT_PADDING
+                                    + TERMINAL_TEXT_RIGHT_PADDING);
+                            let _ = resize_view.update(cx, |this, cx| {
+                                this.sync_pty_size(
+                                    &resize_workspace_id,
+                                    size(text_width, bounds.size.height),
+                                    cell_width,
+                                    cx,
+                                );
+                            });
+                        }),
+                )
                 .child(self.render_scrollbar(cx))
-                .child(capture_terminal_zoom(cx))
+                .child(capture_terminal_zoom())
                 .on_mouse_down(MouseButton::Right, move |event, _, _| {
                     let _span = tracing::debug_span!("terminal_context_menu_mouse_down",
                         workspace_id = %right_click_workspace_id,
@@ -205,11 +228,6 @@ mod terminal_render {
                     )
                     .entered();
                     tracing::debug!("right mouse button pressed");
-                })
-                .on_prepaint(move |bounds, _, cx| {
-                    let _ = resize_view.update(cx, |this, cx| {
-                        this.sync_pty_size(&resize_workspace_id, bounds.size, cell_width, cx);
-                    });
                 })
                 .context_menu(move |menu, _, _| {
                     let _span = tracing::debug_span!("terminal_context_menu_build",
@@ -228,11 +246,10 @@ mod terminal_render {
         }
     }
 
-    fn capture_terminal_zoom(cx: &Context<TerminalView>) -> impl IntoElement {
-        let terminal = cx.weak_entity();
+    fn capture_terminal_zoom() -> impl IntoElement {
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
-            move |_, hitbox, window, _| {
+            |_, hitbox, window, _| {
                 // Capture Ctrl+wheel before the list changes its scroll position.
                 window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                     if phase == DispatchPhase::Capture
@@ -241,8 +258,7 @@ mod terminal_render {
                     {
                         let delta = event.delta.pixel_delta(px(1.)).y;
                         if delta != Pixels::ZERO {
-                            let _ =
-                                terminal.update(cx, |this, cx| this.zoom(delta > Pixels::ZERO, cx));
+                            TerminalView::zoom(delta > Pixels::ZERO, cx);
                             cx.stop_propagation();
                         }
                     }
@@ -271,7 +287,7 @@ mod terminal_render {
             .border_r_1()
             .border_color(gutter_border)
             .bg(terminal_background)
-            .text_size(px(11.))
+            .text_size(px(14.))
             .child(
                 div()
                     .w(px(68.))
@@ -294,7 +310,8 @@ mod terminal_render {
         bounds: Bounds<Pixels>,
         cell_width: Pixels,
     ) -> TerminalPoint {
-        let local_x = f32::from(position.x - bounds.origin.x).max(0.0);
+        let local_x =
+            (f32::from(position.x - bounds.origin.x) - TERMINAL_TEXT_LEFT_PADDING).max(0.0);
         let clicked_column = (local_x / f32::from(cell_width)).floor() as usize;
         TerminalPoint {
             row,
@@ -307,7 +324,7 @@ mod terminal_render {
     }
 
     fn render_terminal_cursor(cursor: TerminalCursor, cell_width: Pixels, color: Hsla) -> Div {
-        let left = 8. + f32::from(cell_width) * cursor.column as f32;
+        let left = TERMINAL_TEXT_LEFT_PADDING + f32::from(cell_width) * cursor.column as f32;
         div()
             .absolute()
             .left(px(left))
@@ -336,7 +353,12 @@ mod terminal_render {
                 palette.resolve(fragment.style.background, palette.background)
             };
             let start = text.len();
-            text.push_str(&fragment.text);
+            // Tabs are markers for a single cell. The grid already contains their padding.
+            if fragment.text.contains('\t') {
+                text.push_str(&fragment.text.replace('\t', " "));
+            } else {
+                text.push_str(&fragment.text);
+            }
             let end = text.len();
             let foreground = palette.resolve(fragment.style.foreground, palette.canvas);
             let font = Font {
@@ -529,35 +551,6 @@ impl TerminalView {
         } else if line_count < previous_count {
             self.list_state
                 .reset_with_uniform_height(line_count, line_height);
-        }
-    }
-
-    pub(super) fn sync_pty_size(
-        &mut self,
-        workspace_id: &str,
-        viewport: Size<Pixels>,
-        cell_width: Pixels,
-        cx: &mut Context<Self>,
-    ) {
-        let text_width = f32::from(viewport.width)
-            - terminal_render::GUTTER_WIDTH
-            - internal::SCROLLBAR_WIDTH
-            - TERMINAL_TEXT_HORIZONTAL_PADDING;
-        let columns = (text_width / f32::from(cell_width)).floor().max(20.0) as u32;
-        let rows = (f32::from(viewport.height) / self.line_height())
-            .floor()
-            .max(6.0) as u32;
-        let pty_size = (workspace_id.to_owned(), columns, rows);
-        if self.last_pty_size.as_ref() != Some(&pty_size) {
-            let application = crate::application::APPLICATION.clone();
-            let workspace_id = workspace_id.to_owned();
-            cx.spawn(async move |_this, _cx| {
-                if let Err(error) = application.ssh.resize(&workspace_id, columns, rows).await {
-                    log::debug!("调整 SSH 终端大小失败: {error}");
-                }
-            })
-            .detach();
-            self.last_pty_size = Some(pty_size);
         }
     }
 }

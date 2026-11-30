@@ -14,9 +14,11 @@ impl TerminalAppearance {
 
     pub(crate) fn set_font_size(size: u8, cx: &mut App) {
         let size = size.clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
-        if Self::font_size(cx) != size {
+        let previous_size = Self::font_size(cx);
+        if previous_size != size {
             cx.global_mut::<Self>().font_size = size;
             core::persist(cx);
+            log::debug!("SSH 终端字号已更新: previous_size={previous_size}, size={size}");
         }
     }
 }

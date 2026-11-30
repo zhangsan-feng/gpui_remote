@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 12;
+pub(crate) const DEFAULT_TERMINAL_FONT_SIZE: u8 = 14;
 pub(crate) const MIN_TERMINAL_FONT_SIZE: u8 = 9;
 pub(crate) const MAX_TERMINAL_FONT_SIZE: u8 = 26;
 
@@ -47,11 +47,39 @@ pub struct TerminalLine {
 #[derive(Clone, Debug, Default)]
 pub struct TerminalFrame {
     pub lines: Arc<Vec<Arc<TerminalLine>>>,
+    pub(crate) preceding_shell_prompt: Option<Arc<str>>,
+    pub(crate) wrapped_line_prefix: Arc<str>,
+    pub(crate) wrapped_line_suffix: Arc<str>,
     pub alternate_screen: bool,
     pub application_cursor: bool,
     pub cursor: Option<TerminalCursor>,
     pub history_size: usize,
     pub display_offset: usize,
+}
+
+pub(crate) fn shell_prompt(text: &str) -> Option<(usize, usize)> {
+    let (user, rest) = text.split_once('@')?;
+    let (host, path_and_command) = rest.split_once(':')?;
+    let identifier = |value: &str| {
+        !value.is_empty()
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+    };
+    if !identifier(user) || !identifier(host) || !path_and_command.starts_with(['/', '~', '.']) {
+        return None;
+    }
+    let (marker, _) = path_and_command
+        .char_indices()
+        .find(|&(index, character)| {
+            matches!(character, '$' | '#' | '%')
+                && path_and_command[index + 1..]
+                    .chars()
+                    .next()
+                    .is_none_or(char::is_whitespace)
+        })?;
+    let host_end = user.len() + 1 + host.len();
+    Some((host_end, host_end + 1 + marker + 1))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

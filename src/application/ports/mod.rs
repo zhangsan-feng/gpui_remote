@@ -8,6 +8,7 @@ mod socks5_proxy;
 mod ssh;
 mod ssh_server;
 mod theme_settings;
+mod window_settings;
 
 pub(crate) use database::{DatabaseConnectFuture, DatabaseConnection};
 pub(crate) use local_filesystem::{LocalEntry, LocalFsFuture, LocalWatchSource};
@@ -24,6 +25,7 @@ pub(crate) use ssh::{
 };
 pub(crate) use ssh_server::SshServerFuture;
 pub(crate) use theme_settings::ThemeSettingsFuture;
+pub(crate) use window_settings::WindowSettingsFuture;
 
 use std::{future::Future, pin::Pin};
 

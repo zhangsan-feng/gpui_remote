@@ -493,6 +493,8 @@ mod runtime {
             Some(TerminalSessionCommand::Resize { columns, rows }) => {
                 model.resize(columns, rows);
                 shell.resize(columns, rows).await?;
+                log::debug!(target: "gpui_remote::terminal_pty",
+                    "SSH PTY window change sent: workspace_id={workspace_id}, columns={columns}, rows={rows}");
                 *frame_dirty = true;
             }
             Some(TerminalSessionCommand::Scroll { lines }) => {
@@ -575,6 +577,9 @@ mod runtime {
             && left.cursor == right.cursor
             && left.history_size == right.history_size
             && left.display_offset == right.display_offset
+            && left.preceding_shell_prompt == right.preceding_shell_prompt
+            && left.wrapped_line_prefix == right.wrapped_line_prefix
+            && left.wrapped_line_suffix == right.wrapped_line_suffix
             && left.lines.len() == right.lines.len()
             && left
                 .lines

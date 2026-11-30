@@ -3282,7 +3282,7 @@ checksum = "85701631a9bbecf47e6d19f145e85e57767e7c50f7192d5b1bf65b5ef43cb373"
 
 [[package]]
 name = "gpui_remote"
-version = "0.0.2"
+version = "0.0.3"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
@@ -3301,6 +3301,7 @@ dependencies = [
  "log",
  "notify",
  "rand 0.10.2",
+ "raw-window-handle",
  "rmcp",
  "rusqlite",
  "russh",
@@ -3315,6 +3316,7 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -15,6 +15,7 @@ mod socks5_proxy;
 mod ssh;
 mod ssh_server;
 mod theme;
+mod window;
 
 pub(crate) use lifecycle::run_application;
 
@@ -38,6 +39,7 @@ pub(crate) struct Application {
     pub(crate) port_forward: port_forward::PortForwardApplication,
     pub(crate) port_test: port_test::PortTestApplication,
     pub(crate) theme: theme::ThemeApplication,
+    pub(crate) window: window::WindowApplication,
     pub(crate) mcp: mcp::McpApplication,
     data_refresh_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     shutting_down: Arc<AtomicBool>,
@@ -59,6 +61,7 @@ impl Application {
             port_forward: port_forward::PortForwardApplication::new(),
             port_test: port_test::PortTestApplication::new(),
             theme: theme::ThemeApplication::new(),
+            window: window::WindowApplication::new(),
             mcp: mcp::McpApplication::new(),
             data_refresh_task: Arc::new(std::sync::Mutex::new(None)),
             shutting_down: Arc::new(AtomicBool::new(false)),

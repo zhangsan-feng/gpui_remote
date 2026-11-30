@@ -72,6 +72,15 @@ pub(crate) fn initialize(log_dir: impl AsRef<Path>, date_format: &str) -> [Worke
         })
         .level(log::LevelFilter::Warn)
         .level_for("gpui_remote", application_level)
+        .level_for("gpui_remote::terminal_pty", log::LevelFilter::Debug)
+        .level_for(
+            "gpui_remote::gui::component::theme::external",
+            log::LevelFilter::Debug,
+        )
+        .level_for(
+            "gpui_remote::gui::main_window::core",
+            log::LevelFilter::Debug,
+        )
         .chain(fern::Output::writer(Box::new(stdout_writer), "\n"))
         .chain(fern::Output::writer(Box::new(file_writer), "\n"))
         .apply()

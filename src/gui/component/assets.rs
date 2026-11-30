@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 
+use gpui_kit::assets::icon_assets;
 use gpui_kit::*;
 use rust_embed::RustEmbed;
 
@@ -8,6 +9,8 @@ pub(crate) const APP_ICON: &str = "app/app-logo-v3.png";
 #[derive(RustEmbed)]
 #[folder = "./src/icon"]
 struct AssetFiles;
+
+icon_assets!(HostInfoIcons, [Monitor, Server, Activity, Clock]);
 
 pub(crate) struct MergedAssets {
     component_assets: gpui_kit::assets::Assets,
@@ -33,6 +36,9 @@ impl AssetSource for MergedAssets {
         if let Some(file) = AssetFiles::get(clean_path) {
             return Ok(Some(file.data));
         }
+        if let Some(file) = HostInfoIcons.load(path)? {
+            return Ok(Some(file));
+        }
 
         self.component_assets.load(path)
     }
@@ -50,7 +56,11 @@ impl AssetSource for MergedAssets {
             }
         }
 
-        for file_path in self.component_assets.list(path)? {
+        for file_path in HostInfoIcons
+            .list(path)?
+            .into_iter()
+            .chain(self.component_assets.list(path)?)
+        {
             all_files.insert(file_path.to_string());
         }
 

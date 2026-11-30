@@ -22,6 +22,7 @@ pub(super) fn render(cx: &App) -> Div {
         .px_3()
         .gap_4()
         .items_center()
+        .justify_between()
         .overflow_hidden()
         .text_xs()
         .text_color(colors.foreground)
@@ -31,49 +32,96 @@ pub(super) fn render(cx: &App) -> Div {
         .when_some(
             DATA_CONTEXT.selected_ssh_host(),
             |bar, (workspace, state)| {
-                let bar = bar.child(metric("主机", IconName::Monitor, workspace.host, cx));
+                let host = metric("主机", IconName::Monitor, workspace.host, px(220.), false, cx);
                 match (workspace.status, state) {
                     (TerminalStatus::Connected, HostInfoState::Available(info)) => {
-                        render_metrics(bar, info, cx)
+                        render_metrics(bar, host, info, cx)
                     }
                     (TerminalStatus::Connected, HostInfoState::Pending)
-                    | (TerminalStatus::Connecting, _) => bar.child(status("正在获取主机信息…", cx)),
-                    (TerminalStatus::Connected, HostInfoState::Unavailable) => {
-                        bar.child(status("主机信息暂不可用", cx))
-                    }
-                    (TerminalStatus::Failed | TerminalStatus::Disconnected, _) => {
-                        bar.child(status("SSH 未连接", cx))
-                    }
+                    | (TerminalStatus::Connecting, _) => bar.child(
+                        left_group()
+                            .child(host)
+                            .child(status("正在获取主机信息…", cx)),
+                    ),
+                    (TerminalStatus::Connected, HostInfoState::Unavailable) => bar.child(
+                        left_group()
+                            .child(host)
+                            .child(status("主机信息暂不可用", cx)),
+                    ),
+                    (TerminalStatus::Failed | TerminalStatus::Disconnected, _) => bar.child(
+                        left_group()
+                            .child(host)
+                            .child(status("SSH 未连接", cx)),
+                    ),
                 }
             },
         )
 }
 
-fn render_metrics(bar: Div, info: RemoteHostInfo, cx: &App) -> Div {
+fn left_group() -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_4()
+        .overflow_hidden()
+}
+
+fn render_metrics(
+    bar: Div,
+    host: impl IntoElement,
+    info: RemoteHostInfo,
+    cx: &App,
+) -> Div {
     let cpu = match (info.cpu, info.logical_cpus) {
         (Some(model), Some(cores)) => format!("{model} · {cores} 逻辑核"),
         (None, Some(cores)) => format!("{cores} 逻辑核"),
         (Some(model), None) => model,
         (None, None) => "—".into(),
     };
+    let cpu_usage = info
+        .cpu_usage_percent
+        .map_or_else(|| "—".into(), format_cpu_usage);
     let memory = info.memory.map_or_else(|| "—".into(), format_memory);
-    let load = info.load.map_or_else(
-        || "—".into(),
-        |[one, five, fifteen]| format!("{one:.2} / {five:.2} / {fifteen:.2}"),
-    );
+    let refreshed_at = info.refreshed_at.unwrap_or_else(|| "—".into());
 
-    bar.child(metric("CPU", IconName::Cpu, cpu, cx))
-        .child(metric("内存", IconName::MemoryStick, memory, cx))
-        .child(metric("负载 1/5/15 分钟", IconName::Gauge, load, cx))
-        .when_some(info.system, |this, system| {
-            this.child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(cx.theme().colors.muted_foreground)
-                    .child(system),
-            )
-        })
+    let left = left_group()
+        .child(host)
+        .child(metric("CPU", IconName::Cpu, cpu, px(260.), false, cx))
+        .when_some(info.system, |group, system| {
+            group.child(metric("系统", IconName::Server, system, px(240.), false, cx))
+        });
+
+    let right = h_flex()
+        .flex_none()
+        .items_center()
+        .gap_4()
+        .child(metric(
+            "CPU 使用率",
+            IconName::Activity,
+            cpu_usage,
+            px(160.),
+            false,
+            cx,
+        ))
+        .child(metric(
+            "内存使用率",
+            IconName::MemoryStick,
+            memory,
+            px(240.),
+            false,
+            cx,
+        ))
+        .child(metric(
+            "刷新时间",
+            IconName::Clock,
+            refreshed_at,
+            px(140.),
+            true,
+            cx,
+        ));
+
+    bar.child(left).child(right)
 }
 
 fn status(text: &'static str, cx: &App) -> Div {
@@ -83,13 +131,25 @@ fn status(text: &'static str, cx: &App) -> Div {
         .child(text)
 }
 
-fn metric(label: &'static str, icon: IconName, value: String, cx: &App) -> impl IntoElement {
+fn metric(
+    label: &'static str,
+    icon: IconName,
+    value: String,
+    max_width: Pixels,
+    muted_value: bool,
+    cx: &App,
+) -> impl IntoElement {
     let muted = cx.theme().colors.muted_foreground;
     let tooltip = format!("{label}  {value}");
+    let value_el = div()
+        .min_w_0()
+        .truncate()
+        .when(muted_value, |this| this.text_color(muted))
+        .child(value);
     h_flex()
         .id(label)
         .min_w_0()
-        .max_w(px(280.))
+        .max_w(max_width)
         .gap_1()
         .items_center()
         .child(
@@ -99,12 +159,16 @@ fn metric(label: &'static str, icon: IconName, value: String, cx: &App) -> impl 
                 .child(Icon::new(icon).xsmall()),
         )
         .child(div().flex_none().text_color(muted).child(label))
-        .child(div().min_w_0().truncate().child(value))
+        .child(value_el)
         .tooltip(move |window, cx| {
             Tooltip::new(tooltip.clone())
                 .max_w(px(460.))
                 .build(window, cx)
         })
+}
+
+fn format_cpu_usage(usage_percent: f32) -> String {
+    format!("{:.1}%", usage_percent.clamp(0.0, 100.0))
 }
 
 fn format_memory(memory: HostMemory) -> String {

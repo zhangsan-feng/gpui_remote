@@ -9,17 +9,14 @@ impl TerminalView {
         f32::from(self.font_size) + TERMINAL_LINE_PADDING
     }
 
-    pub(in crate::gui::main_window::content_area::ssh) fn zoom(
-        &mut self,
-        increase: bool,
-        cx: &mut Context<Self>,
-    ) {
+    pub(in crate::gui::main_window::content_area::ssh) fn zoom(increase: bool, cx: &mut App) {
+        let current_size = TerminalAppearance::font_size(cx);
         let font_size = if increase {
-            self.font_size.saturating_add(1)
+            current_size.saturating_add(1)
         } else {
-            self.font_size.saturating_sub(1)
+            current_size.saturating_sub(1)
         };
-        self.set_font_size(font_size, cx);
+        TerminalAppearance::set_font_size(font_size, cx);
     }
 
     pub(in crate::gui::main_window::content_area::ssh) fn set_font_size(
@@ -33,6 +30,42 @@ impl TerminalView {
             self.list_state.remeasure();
             cx.notify();
         }
+    }
+
+    pub(in crate::gui::main_window::content_area::ssh) fn sync_pty_size(
+        &mut self,
+        workspace_id: &str,
+        viewport: Size<Pixels>,
+        cell_width: Pixels,
+        cx: &mut Context<Self>,
+    ) {
+        let columns = (f32::from(viewport.width) / f32::from(cell_width)).floor() as u32;
+        let rows = (f32::from(viewport.height) / self.line_height()).floor() as u32;
+        if columns < 2 || rows == 0 {
+            return;
+        }
+        let pty_size = (workspace_id.to_owned(), columns, rows);
+        if self.last_pty_size.as_ref() == Some(&pty_size) {
+            return;
+        }
+        self.last_pty_size = Some(pty_size.clone());
+
+        log::debug!(target: "gpui_remote::terminal_pty",
+            "SSH terminal viewport resized: workspace_id={workspace_id}, viewport={viewport:?}, cell_width={cell_width:?}, font_size={}, columns={columns}, rows={rows}", self.font_size);
+        let application = crate::application::APPLICATION.clone();
+        cx.spawn(async move |this, cx| {
+            let (workspace_id, columns, rows) = &pty_size;
+            if let Err(error) = application.ssh.resize(workspace_id, *columns, *rows).await {
+                log::debug!(target: "gpui_remote::terminal_pty",
+                    "SSH PTY resize could not be queued: workspace_id={workspace_id}, error={error}");
+                let _ = this.update(cx, |this, _| {
+                    if this.last_pty_size.as_ref() == Some(&pty_size) {
+                        this.last_pty_size = None;
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub(in crate::gui::main_window::content_area::ssh) fn set_selected_workspace(

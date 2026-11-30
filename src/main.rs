@@ -1,4 +1,4 @@
-#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 pub(crate) mod application;
 mod build_info;
@@ -39,6 +39,7 @@ async fn main() {
     let theme_settings = application.theme.settings().await;
     let theme_updates = application.theme.settings_updates().await;
     let theme_changed = application.theme.settings_changed().await;
+    let window_settings = application.window.settings();
     let shutdown_application = application.clone();
 
     let http_client = ReqwestClient::user_agent("gpui").unwrap();
@@ -55,6 +56,7 @@ async fn main() {
                 gui::component::clipboard::init(platform.clone(), cx);
                 gui::main_window::open_main_window(
                     cx,
+                    window_settings,
                     theme_settings.clone(),
                     theme_updates.clone(),
                     theme_changed.clone(),

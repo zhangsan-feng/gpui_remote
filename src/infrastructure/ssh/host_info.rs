@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail};
 use russh::{ChannelMsg, client};
 use tokio::time::timeout;
 
-use crate::domain::host_info::{HostMemory, RemoteHostInfo};
+use crate::domain::host_info::{CpuSample, HostMemory, RemoteHostInfo};
 
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -25,6 +25,16 @@ awk -F: '
         if (count) print "cores=" count
     }
 ' /proc/cpuinfo
+if [ -r /proc/stat ]; then
+    awk '
+        $1 == "cpu" {
+            total = $2 + $3 + $4 + $5 + $6 + $7 + $8 + $9
+            idle = $5 + $6
+            if (total > 0) printf "cpu_stat=%.0f %.0f\n", total, idle
+            exit
+        }
+    ' /proc/stat
+fi
 if [ -r /proc/meminfo ]; then
     awk '
         /^MemTotal:/ { total=$2 }
@@ -39,9 +49,6 @@ if [ -r /proc/meminfo ]; then
             if (total) printf "memory=%.0f %.0f\n", total, (available < 0 ? 0 : available)
         }
     ' /proc/meminfo
-fi
-if [ -r /proc/loadavg ]; then
-    awk 'NR==1 { print "load=" $1 " " $2 " " $3 }' /proc/loadavg
 fi
 "#;
 
@@ -91,8 +98,8 @@ fn parse_host_info(output: &str) -> Result<RemoteHostInfo> {
             "system" => info.system = clean_label(value),
             "cpu" => info.cpu = clean_label(value),
             "cores" => info.logical_cpus = value.parse().ok().filter(|count| *count > 0),
+            "cpu_stat" => info.cpu_sample = parse_cpu_sample(value),
             "memory" => info.memory = parse_memory(value),
-            "load" => info.load = parse_load(value),
             _ => {}
         }
     }
@@ -112,6 +119,16 @@ fn clean_label(value: &str) -> Option<String> {
     (!value.is_empty()).then_some(value)
 }
 
+fn parse_cpu_sample(value: &str) -> Option<CpuSample> {
+    let mut fields = value.split_whitespace();
+    let total: u64 = fields.next()?.parse().ok()?;
+    let idle: u64 = fields.next()?.parse().ok()?;
+    (total > 0).then_some(CpuSample {
+        total,
+        idle: idle.min(total),
+    })
+}
+
 fn parse_memory(value: &str) -> Option<HostMemory> {
     let mut fields = value.split_whitespace();
     let total_kib: u64 = fields.next()?.parse().ok()?;
@@ -120,16 +137,4 @@ fn parse_memory(value: &str) -> Option<HostMemory> {
         total_kib,
         available_kib: available_kib.min(total_kib),
     })
-}
-
-fn parse_load(value: &str) -> Option<[f32; 3]> {
-    let mut fields = value.split_whitespace();
-    let mut loads = [0.0_f32; 3];
-    for load in &mut loads {
-        *load = fields.next()?.parse().ok()?;
-        if !load.is_finite() || *load < 0.0 {
-            return None;
-        }
-    }
-    Some(loads)
 }

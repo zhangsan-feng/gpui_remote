@@ -182,11 +182,10 @@ mod scroll {
 
             div()
                 .id("terminal-scrollbar")
-                .absolute()
-                .right_0()
-                .top_0()
-                .bottom_0()
+                .relative()
+                .h_full()
                 .w(px(SCROLLBAR_WIDTH))
+                .flex_shrink_0()
                 .cursor_pointer()
                 .border_l_1()
                 .border_color(colors.border)
@@ -530,11 +529,16 @@ mod selection {
     }
 
     fn terminal_character_width(character: char) -> usize {
-        UnicodeWidthChar::width(character).unwrap_or(0)
+        if character == '\t' {
+            // Alacritty stores the tab marker in one grid cell before the remaining spaces.
+            1
+        } else {
+            UnicodeWidthChar::width(character).unwrap_or(0)
+        }
     }
 }
 
-pub(super) use scroll::{SCROLLBAR_WIDTH, TerminalScrollHandle};
+pub(super) use scroll::TerminalScrollHandle;
 pub(super) use selection::{
     SelectedFragment, TerminalPoint, TerminalSelection, buffer_row, nearest_character_column,
     selected_fragments,

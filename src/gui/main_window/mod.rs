@@ -22,6 +22,8 @@ struct MainWindow {
     columns: Entity<ResizableState>,
     diagnostics: core::WindowDiagnostics,
     _bounds_subscription: Subscription,
+    #[cfg(windows)]
+    _visibility_subscription: Subscription,
 }
 
 impl MainWindow {
@@ -39,7 +41,10 @@ impl MainWindow {
             diagnostics: core::WindowDiagnostics::default(),
             _bounds_subscription: cx.observe_window_bounds(window, |_, window, _| {
                 core::log_window_bounds(window);
+                core::record_window_settings(window);
             }),
+            #[cfg(windows)]
+            _visibility_subscription: window.observe_window_visibility(core::on_window_visibility),
         }
     }
 }

@@ -113,13 +113,16 @@ mod core {
     use alacritty_terminal::{
         grid::{Dimensions, Scroll},
         index::{Column, Line},
-        term::{Config, Osc52, TermDamage, TermMode, cell::Flags},
+        term::{
+            Config, Osc52, TermDamage, TermMode,
+            cell::{Flags, LineLength},
+        },
         vte::ansi,
     };
 
     use crate::domain::terminal::{
         McpTerminalHistoryPage, TerminalColor, TerminalCursor, TerminalCursorShape, TerminalFrame,
-        TerminalLine, TerminalSpan, TerminalStyle,
+        TerminalLine, TerminalSpan, TerminalStyle, shell_prompt,
     };
 
     use super::{
@@ -244,6 +247,23 @@ mod core {
                     || frame.history_size != history_size
                     || frame.display_offset != display_offset
             }) || damaged_lines.is_none();
+            let alternate_screen = self.terminal.mode().contains(TermMode::ALT_SCREEN);
+            let (preceding_shell_prompt, wrapped_line_prefix) =
+                if alternate_screen || history_size == display_offset {
+                    (None, Arc::default())
+                } else if let Some(previous) = previous.filter(|_| !rebuild_all) {
+                    (
+                        previous.preceding_shell_prompt.clone(),
+                        previous.wrapped_line_prefix.clone(),
+                    )
+                } else {
+                    self.preceding_text(history_size, display_offset)
+                };
+            let wrapped_line_suffix = if alternate_screen || display_offset == 0 {
+                Arc::default()
+            } else {
+                self.following_text(screen_lines, display_offset)
+            };
             let mut lines = if rebuild_all {
                 vec![Arc::new(TerminalLine::default()); screen_lines]
             } else {
@@ -274,7 +294,10 @@ mod core {
 
             TerminalFrame {
                 lines: Arc::new(lines),
-                alternate_screen: self.terminal.mode().contains(TermMode::ALT_SCREEN),
+                preceding_shell_prompt,
+                wrapped_line_prefix,
+                wrapped_line_suffix,
+                alternate_screen,
                 application_cursor: self.terminal.mode().contains(TermMode::APP_CURSOR),
                 cursor: terminal_cursor(
                     renderable_cursor.0,
@@ -287,6 +310,74 @@ mod core {
                 history_size,
                 display_offset,
             }
+        }
+
+        fn preceding_text(
+            &self,
+            history_size: usize,
+            display_offset: usize,
+        ) -> (Option<Arc<str>>, Arc<str>) {
+            let history_start = -(history_size as i32);
+            let viewport_start = -(display_offset as i32);
+            let mut start = viewport_start;
+            while start > history_start && self.line_wraps(start - 1) {
+                start -= 1;
+            }
+
+            let mut text = String::new();
+            self.append_grid_text(start..viewport_start, &mut text);
+            let prefix = Arc::from(text.as_str());
+
+            let mut end = start;
+            for row in (history_start..start).rev() {
+                if row > history_start && self.line_wraps(row - 1) {
+                    continue;
+                }
+                text.clear();
+                self.append_grid_text(row..end, &mut text);
+                if shell_prompt(text.trim_end()).is_some() {
+                    return (Some(Arc::from(text.trim_end())), prefix);
+                }
+                end = row;
+            }
+            (None, prefix)
+        }
+
+        fn append_grid_text(&self, rows: std::ops::Range<i32>, text: &mut String) {
+            let grid = self.terminal.grid();
+            for row in rows {
+                let line = &grid[Line(row)];
+                for cell in line.into_iter().take(line.line_length().0) {
+                    if cell
+                        .flags
+                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                    {
+                        continue;
+                    }
+                    text.push(cell.c);
+                    if let Some(zerowidth) = cell.zerowidth() {
+                        text.extend(zerowidth);
+                    }
+                }
+            }
+        }
+
+        fn following_text(&self, screen_lines: usize, display_offset: usize) -> Arc<str> {
+            let start = screen_lines as i32 - display_offset as i32;
+            let mut end = start;
+            while end < screen_lines as i32 && self.line_wraps(end - 1) {
+                end += 1;
+            }
+            let mut suffix = String::new();
+            self.append_grid_text(start..end, &mut suffix);
+            Arc::from(suffix)
+        }
+
+        fn line_wraps(&self, row: i32) -> bool {
+            let grid = self.terminal.grid();
+            grid[Line(row)][Column(grid.columns() - 1)]
+                .flags
+                .contains(Flags::WRAPLINE)
         }
 
         pub(crate) fn read_text(&self, offset: usize, limit: usize) -> McpTerminalHistoryPage {
@@ -339,10 +430,7 @@ mod core {
             }
             let colors = *self.terminal.renderable_content().colors;
             let cursor = grid.cursor.point;
-            let wrapped = grid.columns() > 0
-                && grid[Line(row)][Column(grid.columns() - 1)]
-                    .flags
-                    .contains(Flags::WRAPLINE);
+            let wrapped = self.line_wraps(row);
             let logical_line_number =
                 self.current_line_number as i64 + i64::from(row) - i64::from(cursor.line.0);
             let timestamp = if self.terminal.mode().contains(TermMode::ALT_SCREEN) {
@@ -357,7 +445,10 @@ mod core {
             let mut spans = Vec::<TerminalSpan>::new();
             for column in 0..grid.columns() {
                 let cell = &grid[Line(row)][Column(column)];
-                if cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
                     continue;
                 }
                 let mut foreground = resolve_color(cell.fg, &colors, true, cell.flags);
@@ -387,7 +478,9 @@ mod core {
                     spans.push(TerminalSpan { text, style });
                 }
             }
-            trim_default_trailing_spaces(&mut spans);
+            if !wrapped {
+                trim_default_trailing_spaces(&mut spans);
+            }
             Some(TerminalLine {
                 number,
                 timestamp,

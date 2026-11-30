@@ -97,7 +97,10 @@ impl SftpView {
 
     fn path_bar(&self, path: String, target: PathTarget, cx: &Context<Self>) -> impl IntoElement {
         let colors = cx.theme();
-        let editable_path = path.clone();
+        let label = match target {
+            PathTarget::Local => local::path_label(&path),
+            PathTarget::Remote => path.clone(),
+        };
         h_flex()
             .flex_1()
             .min_w_0()
@@ -109,12 +112,12 @@ impl SftpView {
             .border_color(colors.border)
             .bg(cx.theme().group_box)
             .text_xs()
-            .child(path)
+            .child(label)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     if event.click_count == 2 {
-                        this.open_path_dialog(target, editable_path.clone(), cx);
+                        this.open_path_dialog(target, path.clone(), cx);
                     }
                 }),
             )

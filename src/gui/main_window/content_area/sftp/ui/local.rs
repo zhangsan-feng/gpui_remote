@@ -18,6 +18,22 @@ use gpui_kit::*;
 
 use crate::data_context::{SftpDirectorySummary, SftpEntrySummary};
 
+pub(super) fn path_label(path: &str) -> String {
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Path, Prefix};
+
+        if let Some(Component::Prefix(prefix)) = Path::new(path).components().next() {
+            match prefix.kind() {
+                Prefix::VerbatimDisk(_) => return path[4..].to_owned(),
+                Prefix::VerbatimUNC(..) => return format!(r"\\{}", &path[8..]),
+                _ => {}
+            }
+        }
+    }
+    path.to_owned()
+}
+
 impl SftpView {
     pub(super) fn local_panel(
         &self,

@@ -30,6 +30,7 @@ impl Application {
             log::error!("启动 HTTP 代理失败: {error}");
         }
         self.theme.initialize_runtime().await;
+        self.window.initialize().await;
         Ok(())
     }
 
@@ -58,6 +59,7 @@ impl Application {
             log::warn!("关闭 MCP 服务失败: {error}");
         }
         self.theme.shutdown_runtime().await;
+        self.window.shutdown().await;
 
         for workspace in DATA_CONTEXT.workspace_snapshot().workspaces {
             if let Err(error) = self.close_session(&workspace.workspace_id).await {

@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use crate::domain::terminal::TerminalFrame;
+use crate::domain::terminal::{TerminalFrame, shell_prompt};
 
 // Use the terminal theme's ANSI palette for local highlights as well.
 #[derive(Clone, Copy)]
@@ -36,84 +36,95 @@ pub(super) fn frame_highlights(frame: &TerminalFrame) -> Vec<Vec<Highlight>> {
         return Vec::new();
     }
 
-    let mut listing = false;
-    let mut classify = false;
-    let mut continuation = false;
-    frame
-        .lines
-        .iter()
-        .map(|row| {
-            let text: String = row.spans.iter().map(|span| span.text.as_str()).collect();
-            let text = text.trim_end();
-            let starts_line = !continuation;
-            continuation = row.wrapped;
-            if starts_line && let Some((host_end, prompt_end)) = shell_prompt(text) {
-                let command = text[prompt_end..].trim_start();
-                listing = !row.wrapped && is_list_command(command);
-                classify = listing
-                    && command
-                        .split_whitespace()
-                        .skip(1)
-                        .take_while(|argument| *argument != "--")
-                        .any(|argument| {
-                            argument == "--classify"
-                                || argument == "--classify=always"
-                                || argument == "--classify=auto"
-                                || argument.strip_prefix('-').is_some_and(|flags| {
-                                    !flags.starts_with('-') && flags.contains('F')
-                                })
-                        });
-                let mut highlights = vec![
-                    Highlight::new(0..host_end, LocalColor::Green),
-                    Highlight::new(host_end..prompt_end, LocalColor::Blue),
-                ];
-                if let Some(program) = command.split_whitespace().next() {
-                    let start = text.len() - command.len();
-                    highlights.push(Highlight::new(
-                        start..start + program.len(),
-                        LocalColor::Cyan,
-                    ));
-                }
-                return highlights;
+    let mut listing = frame.preceding_shell_prompt.as_deref().and_then(|text| {
+        let (_, prompt_end) = shell_prompt(text)?;
+        listing_classification(text[prompt_end..].trim_start())
+    });
+    let mut highlights = vec![Vec::new(); frame.lines.len()];
+    let mut logical_line = frame.wrapped_line_prefix.to_string();
+    let mut row_ranges = Vec::new();
+    for (index, row) in frame.lines.iter().enumerate() {
+        let start = logical_line.len();
+        for span in &row.spans {
+            logical_line.push_str(&span.text);
+        }
+        row_ranges.push((index, start..logical_line.len()));
+        if row.wrapped {
+            if index + 1 < frame.lines.len() {
+                continue;
             }
+            logical_line.push_str(&frame.wrapped_line_suffix);
+        }
 
-            if starts_line && let Some(highlight) = status_highlight(text) {
-                return vec![highlight];
+        let logical_highlights = line_highlights(logical_line.trim_end(), &mut listing);
+        for (index, range) in row_ranges.drain(..) {
+            if range.is_empty() {
+                continue;
             }
-            if starts_line && let Some(highlights) = long_listing(text) {
-                return highlights;
+            let first =
+                logical_highlights.partition_point(|highlight| highlight.end <= range.start);
+            for highlight in &logical_highlights[first..] {
+                if highlight.start >= range.end {
+                    break;
+                }
+                let start = highlight.start.max(range.start) - range.start;
+                let end = highlight.end.min(range.end) - range.start;
+                highlights[index].push(Highlight::new(start..end, highlight.color));
             }
-            if listing && !text.starts_with("total ") && !text.starts_with("总用量") {
-                return short_listing(text, classify);
-            }
-            Vec::new()
-        })
-        .collect()
+        }
+        logical_line.clear();
+    }
+    highlights
 }
 
-fn shell_prompt(text: &str) -> Option<(usize, usize)> {
-    let (user, rest) = text.split_once('@')?;
-    let (host, path_and_command) = rest.split_once(':')?;
-    let identifier = |value: &str| {
-        !value.is_empty()
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-    };
-    if !identifier(user) || !identifier(host) || !path_and_command.starts_with(['/', '~', '.']) {
-        return None;
+fn line_highlights(text: &str, listing: &mut Option<bool>) -> Vec<Highlight> {
+    if let Some((host_end, prompt_end)) = shell_prompt(text) {
+        let command = text[prompt_end..].trim_start();
+        *listing = listing_classification(command);
+        let mut highlights = vec![
+            Highlight::new(0..host_end, LocalColor::Green),
+            Highlight::new(host_end..prompt_end, LocalColor::Blue),
+        ];
+        if let Some(program) = command.split_whitespace().next() {
+            let start = text.len() - command.len();
+            highlights.push(Highlight::new(
+                start..start + program.len(),
+                LocalColor::Cyan,
+            ));
+        }
+        return highlights;
     }
-    let (marker, _) = path_and_command
-        .char_indices()
-        .find(|&(index, character)| {
-            matches!(character, '$' | '#' | '%')
-                && path_and_command[index + 1..]
-                    .chars()
-                    .next()
-                    .is_none_or(char::is_whitespace)
-        })?;
-    let host_end = user.len() + 1 + host.len();
-    Some((host_end, host_end + 1 + marker + 1))
+
+    if let Some(highlight) = status_highlight(text) {
+        return vec![highlight];
+    }
+    if let Some(highlights) = long_listing(text) {
+        return highlights;
+    }
+    if let Some(classify) = *listing
+        && !text.starts_with("total ")
+        && !text.starts_with("总用量")
+    {
+        return short_listing(text, classify);
+    }
+    Vec::new()
+}
+
+fn listing_classification(command: &str) -> Option<bool> {
+    is_list_command(command).then(|| {
+        command
+            .split_whitespace()
+            .skip(1)
+            .take_while(|argument| *argument != "--")
+            .any(|argument| {
+                argument == "--classify"
+                    || argument == "--classify=always"
+                    || argument == "--classify=auto"
+                    || argument
+                        .strip_prefix('-')
+                        .is_some_and(|flags| !flags.starts_with('-') && flags.contains('F'))
+            })
+    })
 }
 
 fn is_list_command(command: &str) -> bool {

@@ -18,7 +18,8 @@ use internal::{TerminalPoint, TerminalScrollHandle, TerminalSelection};
 const TERMINAL_KEY_CONTEXT: &str = "Terminal";
 const TERMINAL_FONT_FAMILY: &str = "Consolas";
 const TERMINAL_LINE_PADDING: f32 = 6.0;
-const TERMINAL_TEXT_HORIZONTAL_PADDING: f32 = 20.0;
+const TERMINAL_TEXT_LEFT_PADDING: f32 = 8.0;
+const TERMINAL_TEXT_RIGHT_PADDING: f32 = 12.0;
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = terminal, no_json)]

@@ -9,6 +9,11 @@ use crate::{
 use super::core;
 
 impl InfrastructureContext {
+    #[cfg(windows)]
+    pub(crate) fn local_drive_roots(&self) -> LocalFsFuture<Vec<String>> {
+        Box::pin(async move { Ok(tokio::task::spawn_blocking(core::local_drive_roots).await??) })
+    }
+
     pub(crate) fn default_directory(&self) -> LocalFsFuture<PathBuf> {
         Box::pin(async move {
             tokio::task::spawn_blocking(core::default_desktop_path)

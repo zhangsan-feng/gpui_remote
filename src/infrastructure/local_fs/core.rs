@@ -22,6 +22,21 @@ pub(super) fn default_desktop_path() -> PathBuf {
     if desktop.is_dir() { desktop } else { profile }
 }
 
+#[cfg(windows)]
+pub(super) fn local_drive_roots() -> std::io::Result<Vec<String>> {
+    use windows::Win32::Storage::FileSystem::GetLogicalDrives;
+
+    // This call takes no arguments and returns the set of mounted drive letters.
+    let drives = unsafe { GetLogicalDrives() };
+    if drives == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok((b'A'..=b'Z')
+        .filter(|letter| drives & (1 << (letter - b'A')) != 0)
+        .map(|letter| format!("{}:\\", char::from(letter)))
+        .collect())
+}
+
 pub(super) fn scan_local_directory(path: &Path) -> Result<(PathBuf, Vec<LocalEntry>)> {
     let path = path
         .canonicalize()

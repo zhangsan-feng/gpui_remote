@@ -121,7 +121,7 @@ impl SftpView {
     }
 }
 
-fn parent_path(path: &str) -> String {
+pub(super) fn parent_path(path: &str) -> String {
     let path = path.trim_end_matches('/');
     if path.is_empty() {
         return "/".to_owned();

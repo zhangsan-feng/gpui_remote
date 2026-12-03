@@ -8,12 +8,12 @@ mod event_bus;
 mod gui;
 mod infrastructure;
 
-use log::info;
+use log::{error, info, warn};
 use reqwest_client::ReqwestClient;
-use std::sync::Arc;
+use std::{process::ExitCode, sync::Arc};
 
 #[tokio::main]
-async fn main() {
+async fn main() -> ExitCode {
     let _log_guards = tokio::task::spawn_blocking(|| {
         let paths =
             infrastructure::paths::initialize().expect("initialize application paths failed");
@@ -32,6 +32,17 @@ async fn main() {
     info!("build time: {}", build_info::BUILD_TIME);
 
     let application = application::APPLICATION.clone();
+    let _instance_lock = match application.acquire_instance_lock().await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            warn!("数据目录已被另一个 GPUI Remote 实例使用，本次启动退出");
+            return ExitCode::SUCCESS;
+        }
+        Err(error) => {
+            error!("无法获取应用进程文件锁: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
     application
         .initialize()
         .await
@@ -66,4 +77,5 @@ async fn main() {
     info!("GPUI application event loop returned; shutdown starting");
     shutdown_application.shutdown().await;
     info!("Application shutdown complete");
+    ExitCode::SUCCESS
 }

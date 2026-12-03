@@ -8,8 +8,53 @@ use super::SftpApplication;
 use crate::application::sftp::core::{
     LocalSnapshot, LocalWatchSummary, RemoteDeleteItem, SftpCommand, remote,
 };
+use crate::application::sftp::{BrowseDirectory, BrowseDirectoryEntry};
 
 impl SftpApplication {
+    pub(in crate::application::sftp) async fn browse_local_directory(
+        &self,
+        path: PathBuf,
+    ) -> Result<BrowseDirectory, String> {
+        let (resolved_path, entries) = INFRASTRUCTURE
+            .scan_directory(path.clone())
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        let parent = if path.is_absolute() {
+            &path
+        } else {
+            &resolved_path
+        };
+        let children = entries
+            .into_iter()
+            .filter(|entry| entry.is_directory)
+            .map(|entry| BrowseDirectoryEntry {
+                path: parent
+                    .join(entry.path.file_name().unwrap_or(entry.name.as_ref()))
+                    .to_string_lossy()
+                    .into_owned(),
+                name: entry.name,
+            })
+            .collect();
+        Ok(BrowseDirectory {
+            path: resolved_path.to_string_lossy().into_owned(),
+            children,
+        })
+    }
+
+    pub(in crate::application::sftp) async fn browse_remote_directory(
+        &self,
+        workspace_id: &str,
+        path: String,
+    ) -> Result<BrowseDirectory, String> {
+        let runtime = self.runtime(workspace_id)?;
+        let (complete, result) = tokio::sync::oneshot::channel();
+        runtime
+            .commands
+            .send(SftpCommand::BrowseRemoteDirectory { path, complete })
+            .map_err(|_| "SFTP 连接已关闭".to_owned())?;
+        result.await.map_err(|_| "SFTP 连接已关闭".to_owned())?
+    }
+
     pub async fn change_local_directory(
         &self,
         workspace_id: &str,

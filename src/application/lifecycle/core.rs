@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::{fs::File, sync::atomic::Ordering};
 
 use crate::{
     application::{Application, ApplicationResult},
@@ -7,6 +7,10 @@ use crate::{
 };
 
 impl Application {
+    pub(crate) async fn acquire_instance_lock(&self) -> ApplicationResult<Option<File>> {
+        INFRASTRUCTURE.acquire_instance_lock().await
+    }
+
     pub(crate) async fn initialize(&self) -> ApplicationResult<()> {
         INFRASTRUCTURE.initialize().await?;
         self.start_event_bus();

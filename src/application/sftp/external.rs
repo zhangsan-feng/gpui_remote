@@ -8,9 +8,29 @@ use crate::{
     domain::session::Protocol,
 };
 
-use super::SftpApplication;
+use super::{BrowseDirectory, SftpApplication};
 
 impl SftpApplication {
+    pub(crate) async fn browse_local_path(&self, path: String) -> ApplicationResult<BrowseDirectory> {
+        self.browse_local_directory(path.into()).await
+    }
+
+    pub(crate) async fn browse_remote_path(
+        &self,
+        workspace_id: &str,
+        path: String,
+    ) -> ApplicationResult<BrowseDirectory> {
+        self.browse_remote_directory(workspace_id, path).await
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn browse_local_drives(&self) -> ApplicationResult<Vec<String>> {
+        crate::infrastructure::INFRASTRUCTURE
+            .local_drive_roots()
+            .await
+            .map_err(|error| format!("读取本地磁盘失败: {error:#}"))
+    }
+
     pub(crate) async fn delete_local_paths_checked(
         &self,
         workspace_id: String,

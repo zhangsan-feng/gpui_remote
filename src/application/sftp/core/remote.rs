@@ -11,6 +11,7 @@ use crate::{
 };
 
 use super::{SftpCommand, SftpModel};
+use crate::application::sftp::{BrowseDirectory, BrowseDirectoryEntry};
 
 pub(super) async fn run_sftp_session(
     workspace_id: String,
@@ -93,6 +94,29 @@ pub(super) async fn run_sftp_session(
                                 let _ = complete.send(Err(format!("{error:#}")));
                             }
                         }
+                    }
+                    SftpCommand::BrowseRemoteDirectory { path, complete } => {
+                        if complete.is_closed() {
+                            continue;
+                        }
+                        let result = async {
+                            let resolved_path = sftp.canonicalize(&path).await?;
+                            let parent = if path.starts_with('/') { &path } else { &resolved_path };
+                            let children = sftp.read_directory(&resolved_path).await?
+                                .into_iter()
+                                .filter(|entry| {
+                                    entry.is_directory
+                                        && !matches!(entry.name.as_str(), "" | "." | "..")
+                                        && !entry.name.contains('/')
+                                })
+                                .map(|entry| BrowseDirectoryEntry {
+                                    path: join_remote_path(parent, &entry.name),
+                                    name: entry.name,
+                                })
+                                .collect();
+                            Ok::<_, anyhow::Error>(BrowseDirectory { path: resolved_path, children })
+                        }.await;
+                        let _ = complete.send(result.map_err(|error| format!("{error:#}")));
                     }
                     SftpCommand::Upload {
                         transfer_id,

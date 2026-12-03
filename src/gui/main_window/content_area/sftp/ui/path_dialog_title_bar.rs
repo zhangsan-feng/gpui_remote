@@ -20,19 +20,19 @@ impl PathDialogTitleBar {
         let colors = cx.theme().colors;
         div()
             .id("sftp-path-dialog-titlebar-close")
-            .size(px(34.))
+            .w(px(38.))
+            .h_full()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
-            .bg(cx.theme().group_box)
             .text_color(colors.foreground)
-            .hover(|style| style.bg(colors.list_hover))
+            .hover(|style| style.bg(colors.danger).text_color(colors.danger_foreground))
             .on_click(cx.listener(|_, _, window, _| window.remove_window()))
             .child(
                 div()
                     .text_size(px(14.))
                     .font_weight(FontWeight::NORMAL)
-                    .text_color(colors.foreground)
                     .child("×"),
             )
             .into_any_element()

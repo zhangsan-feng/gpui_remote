@@ -13,6 +13,7 @@ pub(super) fn to_workspace_snapshot(state: &SftpWorkspaceData) -> SftpWorkspaceS
         local: map_local_directory(&state.local),
         transfers: state.transfers.iter().map(map_transfer_info).collect(),
         watches: state.watches.clone(),
+        ignore_rules: state.ignore_rules.clone(),
         status: status_name(&state.remote.status).to_owned(),
         remote_revision: state.remote_revision,
     }

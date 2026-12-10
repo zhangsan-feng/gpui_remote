@@ -19,21 +19,22 @@ pub(crate) enum GuiEvent {
         protocol: Protocol,
         ip: String,
         title: String,
-        send_tunnel_proxy_exports: bool,
     },
     SelectWorkspaceSession(Option<String>),
     CloseWorkspaceSession {
         workspace_id: String,
     },
     ThemeColorChanged,
+    ReloadTheme,
 }
 
 impl GuiEvent {
     fn target(&self) -> GuiTarget {
         match self {
-            Self::CreateSession | Self::UpdateSession | Self::ThemeColorChanged => {
-                GuiTarget::SidebarSession
-            }
+            Self::CreateSession
+            | Self::UpdateSession
+            | Self::ThemeColorChanged
+            | Self::ReloadTheme => GuiTarget::SidebarSession,
             Self::OpenWorkspaceSession { .. }
             | Self::SelectWorkspaceSession(..)
             | Self::CloseWorkspaceSession { .. } => GuiTarget::Workspace,

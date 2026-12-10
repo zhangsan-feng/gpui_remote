@@ -1,5 +1,3 @@
-use crate::domain::session::Protocol;
-
 use super::super::{DataContext, SftpWorkspaceSnapshot};
 
 impl DataContext {
@@ -12,7 +10,7 @@ impl DataContext {
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !snapshot.workspaces.iter().any(|workspace| {
-            workspace.workspace_id == workspace_id && workspace.protocol == Protocol::Sftp
+            workspace.workspace_id == workspace_id && workspace.protocol.is_file_transfer()
         }) {
             return None;
         }

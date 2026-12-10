@@ -1,11 +1,11 @@
 [package]
 name = "gpui_remote"
-version = "0.0.4"
+version = "0.0.5"
 edition = "2024"
 
 [dependencies]
-gpui-kit = "=0.10.0"
-reqwest_client = { package = "gpui-pre-reqwest-client", version = "=0.3.12" }
+gpui-kit = "0.13.0"
+reqwest_client = { package = "gpui-pre-reqwest-client", version = "0.3.16" }
 alacritty_terminal = "0.26.0"
 
 
@@ -29,17 +29,23 @@ uuid = { version = "1.22.0", features = ["v4"] }
 rusqlite = { version = "0.40.1", features = ["bundled"] }
 russh = {version = "0.64.1", features = ["default"]}
 russh-sftp = "3.0.0"
+suppaftp = { version = "13", default-features = false, features = ["tokio", "tokio-rustls-ring", "no-log"] }
+rustls-native-certs = "0.8"
+tempfile = "3"
 rmcp = { version = "3.0.0", features = ["transport-streamable-http-server"] }
 tokio-socks = "0.5.2"
 unicode-width = "0.2.2"
 notify = "8.2.0"
 filetime = "0.2.25"
 rand = "0.10.2"
+aes-gcm = "0.11.1"
+argon2 = "0.6.0"
+zeroize = "1.9.2"
 
 [target.'cfg(windows)'.dependencies]
 arboard = { version = "3.6.1", default-features = false }
 raw-window-handle = "0.6"
-windows = { version = "0.62", features = ["Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 chrono = { version = "0.4.43", features = ["default"] }

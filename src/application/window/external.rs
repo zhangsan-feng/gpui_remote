@@ -25,16 +25,33 @@ impl WindowApplication {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .settings
+            .clone()
     }
 
-    pub(crate) fn record_settings(&self, settings: MainWindowSettings) {
+    pub(crate) fn record_settings(&self, mut settings: MainWindowSettings) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        settings.id = state.settings.id.clone();
+        settings.updated_at = chrono::Utc::now().to_rfc3339();
+        state.settings = normalize(settings);
+        state.dirty = true;
+    }
+
+    pub(crate) async fn replace_settings(
+        &self,
+        settings: MainWindowSettings,
+    ) -> Result<(), String> {
         let settings = normalize(settings);
+        INFRASTRUCTURE.save_window_settings(settings.clone()).await?;
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.settings = settings;
-        state.dirty = true;
+        state.dirty = false;
+        Ok(())
     }
 
     pub(crate) async fn shutdown(&self) {
@@ -47,7 +64,7 @@ impl WindowApplication {
                 return;
             }
             state.dirty = false;
-            state.settings
+            state.settings.clone()
         };
         if let Err(error) = INFRASTRUCTURE.save_window_settings(pending).await {
             log::error!("退出前保存窗口设置失败: {error}");

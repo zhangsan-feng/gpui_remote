@@ -1,5 +1,7 @@
 pub mod http_proxy;
+pub mod lan_sync;
 pub mod port_forward;
+pub mod security;
 pub mod session;
 pub mod sftp;
 pub mod socks5_proxy;

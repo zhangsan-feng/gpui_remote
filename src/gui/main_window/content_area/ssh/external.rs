@@ -18,10 +18,9 @@ mod lifecycle {
 
     use std::sync::Arc;
 
-    use crate::data_context::{DataSnapshot, WorkspaceSummary};
-    use crate::domain::{
-        session::Protocol,
-        terminal::{TerminalData, TerminalFrame, TerminalStatus},
+    use crate::{
+        data_context::{DATA_CONTEXT, DataSnapshot},
+        domain::session::Protocol,
     };
 
     use super::super::TerminalView;
@@ -45,7 +44,7 @@ mod lifecycle {
                 .iter()
                 .filter(|workspace| workspace.protocol == Protocol::Ssh)
             {
-                self.initialize_projection(workspace.workspace_id.clone(), workspace.clone());
+                self.initialize_projection(&workspace.workspace_id);
             }
             let selected = snapshot
                 .selected_workspace_id
@@ -55,22 +54,17 @@ mod lifecycle {
             self.notify_if_model_changed(cx);
         }
 
-        pub(in crate::gui::main_window::content_area::ssh) fn initialize_projection(
-            &mut self,
-            workspace_id: String,
-            profile: WorkspaceSummary,
-        ) {
-            if self.models.contains_key(&workspace_id) {
+        fn initialize_projection(&mut self, workspace_id: &str) {
+            if self.models.contains_key(workspace_id) {
                 return;
             }
+            let Some(snapshot) = DATA_CONTEXT.terminal_snapshot(workspace_id) else {
+                return;
+            };
             self.focus_pending = true;
             self.models.insert(
-                workspace_id,
-                Arc::new(super::super::core::TerminalModel::new(TerminalData {
-                    frame: Arc::new(TerminalFrame::default()),
-                    status: TerminalStatus::Connecting,
-                    message: Some(format!("正在建立 {} 连接…", profile.protocol)),
-                })),
+                workspace_id.to_owned(),
+                Arc::new(super::super::core::TerminalModel::new(snapshot)),
             );
         }
 

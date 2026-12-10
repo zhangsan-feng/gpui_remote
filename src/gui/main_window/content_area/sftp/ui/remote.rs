@@ -1,8 +1,10 @@
+use super::super::core::TreeRow;
 use super::super::{
     DeleteRemoteEntry, DownloadRemoteEntry, DragPreviewLocalToRemoteItem,
-    DragPreviewRemoteToLocalItem, RemoteDeleteItem, RemoteTransferItem, SftpView,
+    DragPreviewRemoteToLocalItem, RemoteDeleteItem, RemoteTransferItem, SetDownloadIgnored,
+    SftpView,
 };
-use super::PathTarget;
+use super::{PathTarget, sync_tree_list};
 use gpui_kit::component::{
     ActiveTheme, Disableable, IconName, Sizable,
     button::{Button, ButtonVariants as _},
@@ -24,34 +26,64 @@ impl SftpView {
     ) -> impl IntoElement {
         let colors = cx.theme();
         let menu_view = cx.entity();
+        let workspace_id = self.selected_workspace_id.clone();
+        let ignore_rules = snapshot.ignore_rules.clone();
         let remote = snapshot.remote.clone();
         let connected = snapshot.status == "connected";
-        let content = if remote.entries.is_empty() && !remote.loading {
-            self.empty_directory("远程目录为空", cx).into_any_element()
-        } else {
-            let entries = remote.entries.clone();
-            let selection = self.remote_selection.clone();
-            let selected_items = entries
-                .iter()
-                .filter(|entry| selection.contains(&entry.path))
-                .map(|entry| RemoteTransferItem {
+        let rows = self.directory_rows(PathTarget::Remote, &remote.entries);
+        let items = rows
+            .iter()
+            .filter_map(|row| match row {
+                TreeRow::Entry { entry, .. } => Some(RemoteTransferItem {
                     path: entry.path.clone(),
                     name: entry.name.clone(),
                     size: entry.size,
                     is_directory: entry.is_directory,
-                })
+                }),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        sync_tree_list(&self.remote_list_state, rows.len());
+        let content = if remote.entries.is_empty() && !remote.loading {
+            self.empty_directory("远程目录为空", cx).into_any_element()
+        } else {
+            let selection = self.remote_selection.clone();
+            let selected_items = items
+                .iter()
+                .filter(|entry| selection.contains(&entry.path))
+                .cloned()
                 .collect::<Vec<_>>();
             let view = cx.weak_entity();
-            list(self.remote_list_state.clone(), move |index, _, cx| {
-                entries
-                    .get(index)
-                    .cloned()
-                    .map(|entry| {
+            let row_ignore_rules = ignore_rules.clone();
+            list(
+                self.remote_list_state.clone(),
+                move |index, _, cx| match rows.get(index).cloned() {
+                    Some(TreeRow::Entry {
+                        entry,
+                        depth,
+                        expanded,
+                    }) => {
                         let selected = selection.contains(&entry.path);
-                        Self::remote_row(entry, view.clone(), selected, selected_items.clone(), cx)
-                    })
-                    .unwrap_or_else(|| div().into_any_element())
-            })
+                        let ignored = row_ignore_rules.ignores_download(&entry.path);
+                        Self::remote_row(
+                            entry,
+                            depth,
+                            expanded,
+                            view.clone(),
+                            selected,
+                            ignored,
+                            selected_items.clone(),
+                            cx,
+                        )
+                    }
+                    Some(TreeRow::Status {
+                        depth,
+                        message,
+                        failed,
+                    }) => Self::tree_status(depth, message, failed, cx),
+                    None => div().into_any_element(),
+                },
+            )
             .size_full()
             .into_any_element()
         };
@@ -139,64 +171,33 @@ impl SftpView {
             })
             .when(!connected, |this| {
                 let (title, message) = match snapshot.status.as_str() {
-                    "failed" => ("SFTP 连接失败", remote.error.as_deref()),
-                    "disconnected" => ("SFTP 连接已断开", remote.error.as_deref()),
+                    "failed" => ("远程文件连接失败", remote.error.as_deref()),
+                    "disconnected" => ("远程文件连接已断开", remote.error.as_deref()),
                     "connected" => unreachable!(),
-                    _ => ("正在连接 SFTP…", None),
+                    _ => ("正在连接远程文件服务…", None),
                 };
                 this.child(self.status_view(title, message, cx))
             })
             .context_menu(move |menu, _, menu_cx| {
-                let Some((path, is_directory)) =
-                    menu_view.read(menu_cx).remote_context_entry.clone()
-                else {
+                let Some((path, _)) = menu_view.read(menu_cx).remote_context_entry.clone() else {
                     return menu;
                 };
                 let _ = menu_view.update(menu_cx, |this, _| {
                     this.remote_context_entry = None;
                 });
-                let Some(entry) =
-                    menu_view
-                        .read(menu_cx)
-                        .selected_snapshot()
-                        .and_then(|snapshot| {
-                            snapshot
-                                .remote
-                                .entries
-                                .iter()
-                                .find(|entry| entry.path == path)
-                                .cloned()
-                        })
-                else {
+                let Some(current_item) = items.iter().find(|item| item.path == path) else {
                     return menu;
-                };
-                let current_item = RemoteTransferItem {
-                    path: path.clone(),
-                    name: entry.name.clone(),
-                    size: entry.size,
-                    is_directory,
                 };
                 let items = {
                     let view = menu_view.read(menu_cx);
                     if view.remote_selection.contains(&path) {
-                        view.selected_snapshot()
-                            .map(|snapshot| {
-                                snapshot
-                                    .remote
-                                    .entries
-                                    .iter()
-                                    .filter(|entry| view.remote_selection.contains(&entry.path))
-                                    .map(|entry| RemoteTransferItem {
-                                        path: entry.path.clone(),
-                                        name: entry.name.clone(),
-                                        size: entry.size,
-                                        is_directory: entry.is_directory,
-                                    })
-                                    .collect()
-                            })
-                            .unwrap_or_else(|| vec![current_item.clone()])
+                        items
+                            .iter()
+                            .filter(|item| view.remote_selection.contains(&item.path))
+                            .cloned()
+                            .collect()
                     } else {
-                        vec![current_item]
+                        vec![current_item.clone()]
                     }
                 };
                 let delete_items = items
@@ -206,20 +207,45 @@ impl SftpView {
                         is_directory: item.is_directory,
                     })
                     .collect();
-                menu.menu("下载", Box::new(DownloadRemoteEntry { items }))
-                    .menu(
-                        "删除",
-                        Box::new(DeleteRemoteEntry {
-                            items: delete_items,
+                let mut menu = menu.menu(
+                    "下载",
+                    Box::new(DownloadRemoteEntry {
+                        items: items.clone(),
+                    }),
+                );
+                if let Some(workspace_id) = &workspace_id {
+                    let ignored = !items
+                        .iter()
+                        .all(|item| ignore_rules.downloads.contains(&item.path));
+                    menu = menu.menu(
+                        if ignored {
+                            "下载时忽略"
+                        } else {
+                            "取消下载忽略"
+                        },
+                        Box::new(SetDownloadIgnored {
+                            workspace_id: workspace_id.clone(),
+                            paths: items.into_iter().map(|item| item.path).collect(),
+                            ignored,
                         }),
-                    )
+                    );
+                }
+                menu.menu(
+                    "删除",
+                    Box::new(DeleteRemoteEntry {
+                        items: delete_items,
+                    }),
+                )
             })
     }
 
     fn remote_row(
         entry: SftpEntrySummary,
+        depth: usize,
+        expanded: bool,
         view: WeakEntity<SftpView>,
         selected: bool,
+        ignored: bool,
         selected_items: Vec<RemoteTransferItem>,
         cx: &mut App,
     ) -> AnyElement {
@@ -256,10 +282,17 @@ impl SftpView {
             .hover(|style| style.bg(ui_colors.list_hover))
             .when(selected, |this| this.bg(ui_colors.list_active))
             .cursor_pointer()
-            .child(Self::entry_name(entry.name, is_directory, cx))
+            .child(Self::entry_name(
+                entry.clone(),
+                depth,
+                expanded,
+                ignored,
+                PathTarget::Remote,
+                view,
+                cx,
+            ))
             .child(
-                div()
-                    .w(px(86.))
+                Self::size_column()
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(if is_directory {
@@ -269,8 +302,7 @@ impl SftpView {
                     }),
             )
             .child(
-                div()
-                    .w(px(132.))
+                Self::modified_column()
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(Self::format_modified(entry.modified_at)),

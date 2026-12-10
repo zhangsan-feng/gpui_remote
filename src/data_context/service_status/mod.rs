@@ -2,8 +2,8 @@ use crate::event_bus::{EVENT_BUS, refresh_gui::GuiComponent};
 use std::collections::HashMap;
 
 use crate::domain::{
-    http_proxy::HttpProxyStatus, port_forward::PortForwardStatus, socks5_proxy::Socks5ProxyStatus,
-    ssh_server::SshServerStatus,
+    http_proxy::HttpProxyStatus, lan_sync::LanSyncStatus, port_forward::PortForwardStatus,
+    socks5_proxy::Socks5ProxyStatus, ssh_server::SshServerStatus,
 };
 
 use super::{DataContext, DataSnapshot};
@@ -23,6 +23,10 @@ impl DataContext {
 
     pub(crate) fn ssh_server(&self) -> SshServerStatus {
         self.read_snapshot(|snapshot| snapshot.ssh_server.clone())
+    }
+
+    pub(crate) fn lan_sync(&self) -> LanSyncStatus {
+        self.read_snapshot(|snapshot| snapshot.lan_sync.clone())
     }
 
     pub(crate) fn set_http_proxy_status(&self, status: HttpProxyStatus) {
@@ -103,6 +107,26 @@ impl DataContext {
                 return;
             }
             snapshot.ssh_server = status;
+            snapshot.revision = snapshot.revision.wrapping_add(1);
+        }
+        drop(_commit);
+        EVENT_BUS.refresh_gui.notify(&[GuiComponent::Services]);
+    }
+
+    pub(crate) fn set_lan_sync_status(&self, status: LanSyncStatus) {
+        let _commit = self
+            .commit
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        {
+            let mut snapshot = self
+                .snapshot
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if snapshot.lan_sync == status {
+                return;
+            }
+            snapshot.lan_sync = status;
             snapshot.revision = snapshot.revision.wrapping_add(1);
         }
         drop(_commit);

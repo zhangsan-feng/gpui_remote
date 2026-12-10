@@ -60,6 +60,8 @@ struct OpenSshTunnelInput {
 enum OpenSessionProtocol {
     Ssh,
     Sftp,
+    Ftp,
+    Ftps,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -590,6 +592,8 @@ impl From<OpenSessionProtocol> for Protocol {
         match protocol {
             OpenSessionProtocol::Ssh => Self::Ssh,
             OpenSessionProtocol::Sftp => Self::Sftp,
+            OpenSessionProtocol::Ftp => Self::Ftp,
+            OpenSessionProtocol::Ftps => Self::Ftps,
         }
     }
 }

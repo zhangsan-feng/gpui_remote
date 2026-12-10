@@ -1,19 +1,13 @@
 mod core;
 mod external;
+mod http_connect;
 
 use std::{future::Future, pin::Pin};
 
+use crate::domain::session::ProxyConfig;
 use anyhow::Result;
 
 pub use super::connection::ConnectionStream as ProxyStream;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProxySettings {
-    pub host: String,
-    pub port: u16,
-    pub username: String,
-    pub password: String,
-}
 
 pub type ConnectionFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Box<dyn ProxyStream>>> + Send + 'a>>;
@@ -31,11 +25,11 @@ pub struct DirectAdapter;
 
 #[derive(Clone, Debug)]
 pub struct Socks5Adapter {
-    settings: ProxySettings,
+    settings: ProxyConfig,
 }
 
 impl Socks5Adapter {
-    pub fn new(settings: ProxySettings) -> Self {
+    pub fn new(settings: ProxyConfig) -> Self {
         Self { settings }
     }
 }

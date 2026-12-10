@@ -3,11 +3,13 @@ mod clipboard;
 mod database;
 mod event_bus;
 mod http_proxy;
+pub(crate) mod lan_sync;
 mod lifecycle;
 pub(crate) mod mcp;
 pub(crate) mod port_forward;
 pub(crate) mod port_test;
 pub(crate) mod ports;
+pub(crate) mod security;
 pub(crate) mod session;
 pub(crate) mod sftp;
 pub(crate) mod sftp_server;
@@ -41,6 +43,8 @@ pub(crate) struct Application {
     pub(crate) theme: theme::ThemeApplication,
     pub(crate) window: window::WindowApplication,
     pub(crate) mcp: mcp::McpApplication,
+    pub(crate) security: security::SecurityApplication,
+    pub(crate) lan_sync: lan_sync::LanSyncApplication,
     data_refresh_task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
     shutting_down: Arc<AtomicBool>,
     operations: Arc<tokio::sync::RwLock<()>>,
@@ -63,6 +67,8 @@ impl Application {
             theme: theme::ThemeApplication::new(),
             window: window::WindowApplication::new(),
             mcp: mcp::McpApplication::new(),
+            security: security::SecurityApplication::new(),
+            lan_sync: lan_sync::LanSyncApplication::new(),
             data_refresh_task: Arc::new(std::sync::Mutex::new(None)),
             shutting_down: Arc::new(AtomicBool::new(false)),
             operations: Arc::new(tokio::sync::RwLock::new(())),

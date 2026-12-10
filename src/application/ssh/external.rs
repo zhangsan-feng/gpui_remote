@@ -1,14 +1,16 @@
 use crate::{
     application::{ApplicationResult, ssh::validation::validate_terminal_workspace},
-    domain::session::ConnectionProtocol,
+    domain::session::{ConnectionProtocol, SessionProfile},
     infrastructure::INFRASTRUCTURE,
 };
 
 use super::core::SshApplication;
 
 impl SshApplication {
-    pub(crate) async fn open_reverse_tunnel(&self, profile_id: String) -> ApplicationResult<()> {
-        let profile = self.sessions.find_profile(profile_id).await?;
+    pub(crate) async fn open_reverse_tunnel(
+        &self,
+        profile: &SessionProfile,
+    ) -> ApplicationResult<()> {
         if profile.connection_protocol != ConnectionProtocol::SshAndSftp {
             return Err("SSH 隧道仅支持 SSH/SFTP 连接".to_owned());
         }
@@ -25,7 +27,7 @@ impl SshApplication {
             return Err("SSH 隧道转发端口必须大于 0".to_owned());
         }
         INFRASTRUCTURE
-            .open_ssh_reverse_tunnel(&profile)
+            .open_ssh_reverse_tunnel(profile)
             .await
             .map_err(|error| format!("开启 SSH 隧道失败: {error:#}"))
     }

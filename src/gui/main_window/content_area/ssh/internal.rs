@@ -272,6 +272,7 @@ mod scroll {
 }
 
 mod selection {
+    use alacritty_terminal::term::SEMANTIC_ESCAPE_CHARS;
     use gpui_kit::*;
     use std::sync::Arc;
     use unicode_width::UnicodeWidthChar;
@@ -351,17 +352,30 @@ mod selection {
         pub(in crate::gui::main_window::content_area::ssh) fn begin_text_selection(
             &mut self,
             workspace_id: String,
-            viewport_point: TerminalPoint,
+            mut viewport_point: TerminalPoint,
+            select_word: bool,
             cx: &mut Context<Self>,
         ) {
             let frame = self
                 .model(&workspace_id)
                 .map(|model| model.read().frame.clone())
                 .unwrap_or_default();
-            let point = buffer_point(&frame, viewport_point);
             self.selection = None;
-            self.selection_origin = Some((workspace_id, point));
+            self.selection_origin = None;
             self.selecting_text = false;
+            if select_word {
+                if let Some((anchor, head)) = word_range(&frame, viewport_point) {
+                    self.selection = Some(TerminalSelection {
+                        workspace_id,
+                        anchor: buffer_point(&frame, anchor),
+                        head: buffer_point(&frame, head),
+                        frame,
+                    });
+                }
+            } else if let Some(line) = frame.lines.get(viewport_point.row) {
+                viewport_point.column = nearest_character_column(line, viewport_point.column);
+                self.selection_origin = Some((workspace_id, buffer_point(&frame, viewport_point)));
+            }
             cx.notify();
         }
 
@@ -446,23 +460,20 @@ mod selection {
         }
 
         let mut fragments = Vec::<SelectedFragment>::new();
-        let mut column = 0;
-        for span in &line.spans {
-            for character in span.text.chars() {
-                let selected = selection
-                    .is_some_and(|selection| selection.contains(TerminalPoint { row, column }));
-                if let Some(fragment) = fragments.last_mut().filter(|fragment| {
-                    fragment.style == span.style && fragment.selected == selected
-                }) {
-                    fragment.text.push(character);
-                } else {
-                    fragments.push(SelectedFragment {
-                        text: character.to_string(),
-                        style: span.style.clone(),
-                        selected,
-                    });
-                }
-                column += terminal_character_width(character);
+        for (column, _, character, style) in terminal_characters(line) {
+            let selected = selection
+                .is_some_and(|selection| selection.contains(TerminalPoint { row, column }));
+            if let Some(fragment) = fragments
+                .last_mut()
+                .filter(|fragment| fragment.style == *style && fragment.selected == selected)
+            {
+                fragment.text.push(character);
+            } else {
+                fragments.push(SelectedFragment {
+                    text: character.to_string(),
+                    style: style.clone(),
+                    selected,
+                });
             }
         }
         fragments
@@ -483,6 +494,51 @@ mod selection {
         column.saturating_sub(1)
     }
 
+    fn word_range(
+        frame: &TerminalFrame,
+        target: TerminalPoint,
+    ) -> Option<(TerminalPoint, TerminalPoint)> {
+        let mut first_row = target.row;
+        while first_row > 0
+            && frame
+                .lines
+                .get(first_row - 1)
+                .is_some_and(|line| line.wrapped)
+        {
+            first_row -= 1;
+        }
+
+        let mut word_start = None;
+        let mut selected_word = None;
+        for (row, line) in frame.lines.iter().enumerate().skip(first_row) {
+            for (column, width, character, _) in terminal_characters(line) {
+                if width == 0 {
+                    continue;
+                }
+                let point = TerminalPoint { row, column };
+                let hit = row == target.row && (column..column + width).contains(&target.column);
+                if character.is_whitespace() || SEMANTIC_ESCAPE_CHARS.contains(character) {
+                    if hit {
+                        return (!character.is_whitespace()).then_some((point, point));
+                    }
+                    if selected_word.is_some() {
+                        return selected_word;
+                    }
+                    word_start = None;
+                } else {
+                    let start = *word_start.get_or_insert(point);
+                    if hit || selected_word.is_some() {
+                        selected_word = Some((start, point));
+                    }
+                }
+            }
+            if !line.wrapped || (row == target.row && selected_word.is_none()) {
+                break;
+            }
+        }
+        selected_word
+    }
+
     fn selected_text(frame: &TerminalFrame, selection: &TerminalSelection) -> String {
         let (start, end) = selection.range();
         let frame_start_row = selection.frame_start_row();
@@ -497,12 +553,10 @@ mod selection {
         let mut text = String::new();
         for (line_offset, line) in lines.iter().enumerate() {
             let row = start_index + frame_start_row + line_offset;
-            let mut column = 0;
-            for character in line.spans.iter().flat_map(|span| span.text.chars()) {
+            for (column, _, character, _) in terminal_characters(line) {
                 if selection.contains(TerminalPoint { row, column }) {
                     text.push(character);
                 }
-                column += terminal_character_width(character);
             }
             if line_offset + 1 < lines.len() && !line.wrapped {
                 text.push('\n');
@@ -526,6 +580,22 @@ mod selection {
             row: buffer_row(frame, viewport_point.row),
             column: viewport_point.column,
         }
+    }
+
+    fn terminal_characters(
+        line: &TerminalLine,
+    ) -> impl Iterator<Item = (usize, usize, char, &TerminalStyle)> {
+        line.spans
+            .iter()
+            .flat_map(|span| span.text.chars().map(|character| (character, &span.style)))
+            .scan((0, 0), |(next_column, column), (character, style)| {
+                let width = terminal_character_width(character);
+                if width > 0 {
+                    *column = *next_column;
+                    *next_column += width;
+                }
+                Some((*column, width, character, style))
+            })
     }
 
     fn terminal_character_width(character: char) -> usize {

@@ -44,6 +44,7 @@ pub(super) fn capture_window_settings(window: &Window) -> Option<MainWindowSetti
             width: width.round(),
             height: height.round(),
             maximized,
+            ..MainWindowSettings::default()
         }
         .normalized(),
     )

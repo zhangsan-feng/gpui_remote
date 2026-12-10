@@ -24,7 +24,7 @@ pub(crate) async fn dispatch(
             ip,
             title,
         } => application
-            .open_session(profile_id, protocol, ip, title, false)
+            .open_session(profile_id, protocol, ip, title)
             .await
             .map(ApplicationResponse::WorkspaceId),
         ApplicationCommand::OpenSshTunnel { profile_id } => application

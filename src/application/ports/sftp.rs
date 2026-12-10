@@ -3,6 +3,7 @@ use std::{future::Future, path::Path, pin::Pin};
 use anyhow::Result;
 
 pub(crate) use crate::domain::sftp::SftpEntry;
+use crate::domain::sftp::TransferIgnoreRules;
 
 pub(crate) type SftpFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>>;
 pub(crate) type SftpConnectFuture<'a> =
@@ -19,6 +20,7 @@ pub(crate) trait SftpConnection: Send + Sync {
         &'a self,
         local_path: &'a Path,
         remote_path: &'a str,
+        ignore_rules: &'a TransferIgnoreRules,
         on_progress: SftpProgressCallback<'a>,
         is_cancelled: SftpCancellationCallback<'a>,
     ) -> SftpTransferFuture<'a>;
@@ -27,6 +29,7 @@ pub(crate) trait SftpConnection: Send + Sync {
         remote_path: &'a str,
         local_path: &'a Path,
         is_directory: bool,
+        ignore_rules: &'a TransferIgnoreRules,
         on_progress: SftpProgressCallback<'a>,
         is_cancelled: SftpCancellationCallback<'a>,
     ) -> SftpTransferFuture<'a>;
@@ -46,5 +49,17 @@ pub(crate) struct SftpTransferOutcome {
     pub(crate) transferred_files: u64,
     pub(crate) skipped_files: u64,
     pub(crate) unchanged_entries: u64,
+    pub(crate) created_directories: u64,
     pub(crate) transferred_bytes: u64,
+}
+
+impl SftpTransferOutcome {
+    pub(crate) fn is_unchanged(&self) -> bool {
+        self.transferred_files == 0 && self.created_directories == 0 && self.unchanged_entries > 0
+    }
+
+    pub(crate) fn skip_unchanged_file(&mut self) {
+        self.unchanged_entries += 1;
+        self.skipped_files += 1;
+    }
 }

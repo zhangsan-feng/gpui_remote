@@ -204,7 +204,7 @@ impl SshApplication {
         format!("SSH 会话不可用: {workspace_id}")
     }
 
-    fn close_if_present(&self, workspace_id: &str) {
+    pub(crate) fn close_if_present(&self, workspace_id: &str) {
         if let Some(runtime) = self
             .inner
             .runtimes

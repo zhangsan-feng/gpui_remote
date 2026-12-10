@@ -61,8 +61,22 @@ impl Socks5ProxyController {
 
     pub(crate) async fn load_settings(&self) -> Result<Socks5ProxySettings, String> {
         match tokio::fs::read(settings_path()).await {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map_err(|error| format!("读取 SOCKS5 配置失败: {error}")),
+            Ok(bytes) => {
+                let mut settings: Socks5ProxySettings = serde_json::from_slice(&bytes)
+                    .map_err(|error| format!("读取 SOCKS5 配置失败: {error}"))?;
+                if uuid::Uuid::parse_str(settings.id.trim()).is_err() {
+                    settings.id = uuid::Uuid::new_v4().to_string();
+                }
+                let vault = crate::infrastructure::security::vault()?;
+                let needs_migrate = !settings.password.is_empty()
+                    && !crate::infrastructure::security::cipher::is_encrypted(&settings.password)
+                    && vault.is_unlocked();
+                settings.password = vault.decrypt_secret_or_empty_if_locked(&settings.password)?;
+                if needs_migrate {
+                    let _ = save_settings(&settings).await;
+                }
+                Ok(settings)
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Ok(Socks5ProxySettings::default())
             }
@@ -392,7 +406,22 @@ async fn save_settings(settings: &Socks5ProxySettings) -> Result<(), String> {
     tokio::fs::create_dir_all(&crate::infrastructure::paths::get().data)
         .await
         .map_err(|error| format!("创建 SOCKS5 配置目录失败: {error}"))?;
-    let bytes = serde_json::to_vec_pretty(settings)
+    let mut persisted = settings.clone();
+    if uuid::Uuid::parse_str(persisted.id.trim()).is_err() {
+        let existing_id = tokio::fs::read(settings_path())
+            .await
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Socks5ProxySettings>(&bytes).ok())
+            .map(|existing| existing.id)
+            .filter(|id| uuid::Uuid::parse_str(id.trim()).is_ok());
+        persisted.id = existing_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    }
+    if persisted.updated_at.is_empty() {
+        persisted.updated_at = chrono::Utc::now().to_rfc3339();
+    }
+    persisted.password = crate::infrastructure::security::vault()?
+        .encrypt_secret(&persisted.password)?;
+    let bytes = serde_json::to_vec_pretty(&persisted)
         .map_err(|error| format!("序列化 SOCKS5 配置失败: {error}"))?;
     tokio::fs::write(settings_path(), bytes)
         .await

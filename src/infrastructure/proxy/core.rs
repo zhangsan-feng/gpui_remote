@@ -2,6 +2,8 @@ use anyhow::Context as _;
 use tokio::net::TcpStream;
 use tokio_socks::tcp::Socks5Stream;
 
+use crate::domain::session::{ProxyConfig, ProxyProtocol};
+
 use super::{ConnectionAdapter, ConnectionFuture, DirectAdapter, Socks5Adapter};
 
 impl ConnectionAdapter for DirectAdapter {
@@ -39,10 +41,13 @@ impl ConnectionAdapter for Socks5Adapter {
 
 pub(super) async fn connect(
     target: (&str, u16),
-    proxy: Option<&super::ProxySettings>,
+    proxy: Option<&ProxyConfig>,
 ) -> anyhow::Result<Box<dyn super::ProxyStream>> {
     match proxy {
-        Some(proxy) => Socks5Adapter::new(proxy.clone()).connect(target).await,
+        Some(proxy) => match proxy.protocol {
+            ProxyProtocol::Socks5 => Socks5Adapter::new(proxy.clone()).connect(target).await,
+            ProxyProtocol::Http => super::http_connect::connect(target, proxy).await,
+        },
         None => DirectAdapter.connect(target).await,
     }
 }

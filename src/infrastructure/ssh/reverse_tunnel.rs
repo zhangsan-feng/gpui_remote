@@ -5,7 +5,7 @@ use russh::{ChannelOpenFailure, Disconnect, client};
 use tokio::net::TcpStream;
 
 use crate::{
-    domain::session::{ConnectionProtocol, SessionProfile},
+    domain::session::{ConnectionProtocol, ProxyConfig, SessionProfile, SshReverseTunnelConfig},
     infrastructure::{InfrastructureContext, connection::ConnectionPort},
 };
 
@@ -16,7 +16,8 @@ pub(crate) struct SshReverseTunnelController {
 struct TunnelRuntime {
     session: client::Handle<TunnelClientHandler>,
     remote_address: String,
-    remote_port: u16,
+    tunnel: SshReverseTunnelConfig,
+    proxy: Option<ProxyConfig>,
 }
 
 struct TunnelClientHandler {
@@ -45,7 +46,10 @@ impl SshReverseTunnelController {
             .as_ref()
             .context("请先在连接配置的 SSH 隧道页填写转发参数")?;
         let mut runtimes = self.runtimes.lock().await;
-        if runtimes.contains_key(&profile.id) {
+        if let Some(runtime) = runtimes.get(&profile.id) {
+            if runtime.tunnel != *tunnel || runtime.proxy != profile.proxy {
+                bail!("代理或 SSH 隧道配置已更新，请关闭当前隧道后重新打开");
+            }
             return Ok(());
         }
 
@@ -109,7 +113,8 @@ impl SshReverseTunnelController {
             TunnelRuntime {
                 session,
                 remote_address: remote_address.to_owned(),
-                remote_port: tunnel.remote_port,
+                tunnel: tunnel.clone(),
+                proxy: profile.proxy.clone(),
             },
         );
         Ok(())
@@ -122,9 +127,10 @@ impl SshReverseTunnelController {
         };
         match tokio::time::timeout(
             Duration::from_secs(3),
-            runtime
-                .session
-                .cancel_tcpip_forward(runtime.remote_address, u32::from(runtime.remote_port)),
+            runtime.session.cancel_tcpip_forward(
+                runtime.remote_address,
+                u32::from(runtime.tunnel.remote_port),
+            ),
         )
         .await
         {

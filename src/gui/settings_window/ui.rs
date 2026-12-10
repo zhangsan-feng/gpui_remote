@@ -15,6 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
 use super::{SettingsOperationWindow, SettingsSection};
+use crate::gui::service_window::ServicesSection;
 
 impl SettingsOperationWindow {
     pub(super) fn render_view(
@@ -29,6 +30,9 @@ impl SettingsOperationWindow {
             SettingsSection::Theme => self.theme_section(cx).into_any_element(),
             SettingsSection::Wallpaper => self.wallpaper_section(cx).into_any_element(),
             SettingsSection::Terminal => self.terminal_section(cx).into_any_element(),
+            SettingsSection::Security => self.security_panel.clone().into_any_element(),
+            SettingsSection::LanSync => self.lan_sync_panel.clone().into_any_element(),
+            SettingsSection::Service(_) => self.services_panel.clone().into_any_element(),
         };
 
         let content_area = if matches!(
@@ -52,40 +56,91 @@ impl SettingsOperationWindow {
                 .into_any_element()
         };
 
-        h_flex()
+        v_flex()
             .size_full()
-            .items_stretch()
             .bg(colors.background)
             .text_color(colors.foreground)
-            .child(self.sidebar(cx))
+            .child(self.window_title_bar(cx))
             .child(
-                v_flex()
+                h_flex()
                     .flex_1()
-                    .min_w_0()
-                    .bg(Hsla::transparent_black())
                     .min_h_0()
-                    .child(content_area),
+                    .items_stretch()
+                    .child(self.sidebar(cx))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .bg(Hsla::transparent_black())
+                            .min_h_0()
+                            .child(content_area),
+                    ),
+            )
+    }
+
+    fn window_title_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let danger = cx.theme().danger;
+        h_flex()
+            .id("settings-window-titlebar")
+            .w_full()
+            .h(px(42.))
+            .flex_shrink_0()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .bg(cx.theme().title_bar)
+            .child(
+                div()
+                    .id("settings-window-titlebar-drag")
+                    .h_full()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .px_4()
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(colors.foreground)
+                            .child("设置与服务"),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .h_full()
+                    .border_l_1()
+                    .border_color(cx.theme().border)
+                    .child(
+                        div()
+                            .id("settings-window-close")
+                            .size(px(34.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(colors.foreground)
+                            .hover(|style| style.bg(danger.opacity(0.12)).text_color(danger))
+                            .on_click(cx.listener(|_, _, window, _| {
+                                window.remove_window();
+                            }))
+                            .child("×"),
+                    ),
             )
     }
 
     fn sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
         v_flex()
-            .w(px(184.))
+            .w(px(204.))
             .flex_shrink_0()
+            .min_h_0()
+            .overflow_y_scrollbar()
             .p_3()
-            .gap_2()
+            .gap_1()
             .border_r_1()
             .border_color(cx.theme().border)
             .bg(cx.theme().sidebar)
-            .child(
-                div()
-                    .px_3()
-                    .pt_2()
-                    .pb_3()
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("系统设置"),
-            )
+            .child(self.sidebar_group_label("系统设置", false, cx))
             .child(self.sidebar_item(SettingsSection::Proxy, IconName::Globe, "代理配置", cx))
             .child(self.sidebar_item(
                 SettingsSection::SshTunnel,
@@ -101,6 +156,76 @@ impl SettingsOperationWindow {
                 "SSH 终端",
                 cx,
             ))
+            .child(self.sidebar_item(
+                SettingsSection::Security,
+                IconName::Settings,
+                "凭据与安全",
+                cx,
+            ))
+            .child(self.sidebar_item(
+                SettingsSection::LanSync,
+                IconName::Network,
+                "配置同步",
+                cx,
+            ))
+            .child(self.sidebar_group_label("本地服务", true, cx))
+            .child(self.sidebar_item(
+                SettingsSection::Service(ServicesSection::Mcp),
+                IconName::Network,
+                "MCP 服务",
+                cx,
+            ))
+            .child(self.sidebar_item(
+                SettingsSection::Service(ServicesSection::PortTest),
+                IconName::ChartPie,
+                "端口测试",
+                cx,
+            ))
+            .child(self.sidebar_item(
+                SettingsSection::Service(ServicesSection::SshServer),
+                IconName::SquareTerminal,
+                "SSH 服务",
+                cx,
+            ))
+            .child(self.sidebar_item(
+                SettingsSection::Service(ServicesSection::PortForward),
+                IconName::ArrowRight,
+                "端口转发",
+                cx,
+            ))
+            .child(self.sidebar_item(
+                SettingsSection::Service(ServicesSection::HttpProxy),
+                IconName::Globe,
+                "HTTP 代理",
+                cx,
+            ))
+            .child(self.sidebar_item(
+                SettingsSection::Service(ServicesSection::Socks5Proxy),
+                IconName::Settings2,
+                "SOCKS5 代理",
+                cx,
+            ))
+    }
+
+    fn sidebar_group_label(
+        &self,
+        title: &'static str,
+        with_top_divider: bool,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        div()
+            .when(with_top_divider, |this| {
+                this.mt_3()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+            })
+            .px_3()
+            .pb_1()
+            .text_xs()
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(cx.theme().muted_foreground)
+            .child(title)
     }
 
     fn sidebar_item(
@@ -119,8 +244,24 @@ impl SettingsOperationWindow {
                 SettingsSection::Theme => "settings-section-theme",
                 SettingsSection::Wallpaper => "settings-section-wallpaper",
                 SettingsSection::Terminal => "settings-section-terminal",
+                SettingsSection::Security => "settings-section-security",
+                SettingsSection::LanSync => "settings-section-lan-sync",
+                SettingsSection::Service(ServicesSection::Mcp) => "services-section-mcp",
+                SettingsSection::Service(ServicesSection::PortForward) => {
+                    "services-section-port-forward"
+                }
+                SettingsSection::Service(ServicesSection::HttpProxy) => {
+                    "services-section-http-proxy"
+                }
+                SettingsSection::Service(ServicesSection::PortTest) => "services-section-port-test",
+                SettingsSection::Service(ServicesSection::SshServer) => {
+                    "services-section-ssh-server"
+                }
+                SettingsSection::Service(ServicesSection::Socks5Proxy) => {
+                    "services-section-socks5-proxy"
+                }
             })
-            .h(px(38.))
+            .h(px(34.))
             .px_3()
             .gap_2()
             .rounded_lg()
@@ -136,8 +277,7 @@ impl SettingsOperationWindow {
             .child(Icon::new(icon).small())
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.active_section = section;
-                cx.notify();
+                this.select_section(section, cx);
             }))
     }
 

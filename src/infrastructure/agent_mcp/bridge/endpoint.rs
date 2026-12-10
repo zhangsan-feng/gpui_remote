@@ -148,7 +148,7 @@ impl McpBridgeEndpoint {
         Ok(snapshot
             .workspaces
             .into_iter()
-            .filter(|workspace| workspace.protocol == Protocol::Sftp)
+            .filter(|workspace| workspace.protocol.is_file_transfer())
             .map(|workspace| terminal_summary(workspace, selected_id.as_deref()))
             .collect())
     }
@@ -290,7 +290,7 @@ impl McpBridgeEndpoint {
             .data_context
             .workspace_summary(&workspace_id)
             .ok_or_else(|| format!("会话不存在: {workspace_id}"))?;
-        if workspace.protocol != Protocol::Sftp {
+        if !workspace.protocol.is_file_transfer() {
             return Err(format!("会话协议不是 SFTP: {workspace_id}"));
         }
         if workspace.host != ip || workspace.title != title {

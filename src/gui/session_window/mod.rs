@@ -11,17 +11,9 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::domain::session::SessionProfile;
+use crate::domain::session::{ConnectionProtocol, SessionProfile};
 
 pub(crate) use external::{open_edit_session_window, open_new_session_window};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ConnectionProtocol {
-    SshAndSftp,
-    Mysql,
-    Pgsql,
-    Redis,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormSection {
@@ -61,18 +53,9 @@ pub struct SessionOperationWindow {
     proxy_choices: Vec<network_config::ConfigChoice<crate::domain::session::ProxyConfig>>,
     tunnel_choices:
         Vec<network_config::ConfigChoice<crate::domain::session::SshReverseTunnelConfig>>,
+    saved_tunnel_selection:
+        Option<network_config::ConfigChoice<crate::domain::session::SshReverseTunnelConfig>>,
     error: Option<String>,
-}
-
-impl ConnectionProtocol {
-    fn from_label(label: &str) -> Self {
-        match label.to_ascii_uppercase().as_str() {
-            "MYSQL" => Self::Mysql,
-            "PGSQL" | "POSTGRES" | "POSTGRESQL" => Self::Pgsql,
-            "REDIS" => Self::Redis,
-            _ => Self::SshAndSftp,
-        }
-    }
 }
 
 impl SessionOperationWindow {
@@ -95,17 +78,28 @@ impl SessionOperationWindow {
     ) -> Self {
         let protocol = profile
             .as_ref()
-            .map(|profile| ConnectionProtocol::from_label(profile.connection_protocol.as_str()))
+            .map(|profile| profile.connection_protocol)
             .unwrap_or(ConnectionProtocol::SshAndSftp);
         let proxy = profile.as_ref().and_then(|profile| profile.proxy.as_ref());
         let ssh_tunnel = profile
             .as_ref()
             .and_then(|profile| profile.ssh_reverse_tunnel.as_ref());
         let configs = crate::data_context::DATA_CONTEXT.network_configs();
-        let (proxy_choices, proxy_index) =
-            network_config::choices(&configs.proxies, proxy.cloned(), "不使用代理");
-        let (tunnel_choices, tunnel_index) =
-            network_config::choices(&configs.tunnels, ssh_tunnel.cloned(), "不使用 SSH 隧道");
+        let (proxy_choices, proxy_index) = network_config::proxy_choices(
+            &configs.proxies,
+            profile
+                .as_ref()
+                .and_then(|profile| profile.proxy_config_id.clone()),
+            proxy.cloned(),
+        );
+        let tunnels = network_config::tunnel_choices(
+            &configs.tunnels,
+            profile
+                .as_ref()
+                .and_then(|profile| profile.ssh_tunnel_config_id.clone()),
+            ssh_tunnel.cloned(),
+            profile.as_ref().map_or("", |profile| profile.host.as_str()),
+        );
         let proxy_select = cx.new(|cx| {
             SelectState::new(
                 SearchableVec::new(proxy_choices.clone()),
@@ -116,8 +110,8 @@ impl SessionOperationWindow {
         });
         let tunnel_select = cx.new(|cx| {
             SelectState::new(
-                SearchableVec::new(tunnel_choices.clone()),
-                Some(IndexPath::new(tunnel_index)),
+                SearchableVec::new(tunnels.items.clone()),
+                tunnels.selected_index,
                 window,
                 cx,
             )
@@ -186,7 +180,8 @@ impl SessionOperationWindow {
             proxy_select,
             tunnel_select,
             proxy_choices,
-            tunnel_choices,
+            tunnel_choices: tunnels.items,
+            saved_tunnel_selection: tunnels.saved_selection,
             error: None,
         }
     }

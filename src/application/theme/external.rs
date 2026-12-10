@@ -90,6 +90,18 @@ impl ThemeApplication {
         INFRASTRUCTURE.save_theme_settings(settings).await
     }
 
+    pub(crate) async fn replace_settings(
+        &self,
+        settings: crate::domain::theme::ThemeSettings,
+    ) -> ApplicationResult<()> {
+        INFRASTRUCTURE.save_theme_settings(settings.clone()).await?;
+        let mut runtime = self.runtime.lock().await;
+        if let Some(runtime) = runtime.as_mut() {
+            runtime.settings = settings;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn run_settings_persistence(
         &self,
         mut settings: tokio::sync::watch::Receiver<crate::domain::theme::ThemeSettings>,

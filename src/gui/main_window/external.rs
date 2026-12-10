@@ -21,7 +21,7 @@ pub(crate) fn open_main_window(
     theme_changed: Arc<AtomicBool>,
 ) {
     let window_options = main_window_options(window_settings, cx);
-    cx.open_window(window_options, move |window, app| {
+    let opening = cx.open_window(window_options, move |window, app| {
         window.on_window_should_close(app, |window, _| {
             log::debug!("Main window native close requested: action=remove_window");
             super::core::record_window_settings(window);
@@ -35,8 +35,11 @@ pub(crate) fn open_main_window(
 
         let main_window = app.new(|cx| MainWindow::new(window, cx));
         app.new(|cx| Root::new(main_window, window, cx))
+    });
+    cx.spawn(async move |_| {
+        opening.await.expect("Failed to create app");
     })
-    .expect("Failed to create app");
+    .detach();
 }
 
 fn main_window_options(window_settings: MainWindowSettings, cx: &mut App) -> WindowOptions {

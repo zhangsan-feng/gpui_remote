@@ -38,6 +38,13 @@ impl PortForwardApplication {
         self.initialize_internal().await
     }
 
+    pub(crate) async fn merge_rules(
+        &self,
+        rules: Vec<PortForwardRule>,
+    ) -> ApplicationResult<(usize, usize)> {
+        self.merge_rules_internal(rules).await
+    }
+
     pub(crate) async fn shutdown(&self) {
         self.shutdown_internal().await;
     }

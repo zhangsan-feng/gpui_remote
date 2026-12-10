@@ -1,17 +1,86 @@
 mod delete;
 mod local_view;
+mod tree;
 mod watcher;
+
+pub(super) use tree::{DirectoryTree, TreeRow};
 
 use std::path::PathBuf;
 
-use crate::data_context::{SftpWorkspaceSnapshot, WorkspaceSummary};
+use crate::{
+    application::{APPLICATION, run_application},
+    data_context::{DATA_CONTEXT, SftpWorkspaceSnapshot, WorkspaceSummary},
+    domain::sftp::TransferIgnorePaths,
+};
+use gpui_kit::component::{WindowExt, notification::Notification};
 use gpui_kit::*;
 
 use super::{
-    CancelTransfer, DownloadRemoteEntry, RetryTransfer, SftpProjection, SftpView, UploadLocalEntry,
+    CancelTransfer, DownloadRemoteEntry, RetryTransfer, SetDownloadIgnored, SetUploadIgnored,
+    SftpProjection, SftpView, UploadLocalEntry,
 };
 
 impl SftpView {
+    pub(super) fn set_upload_ignored(
+        &mut self,
+        action: &SetUploadIgnored,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_transfer_ignores(
+            &action.workspace_id,
+            TransferIgnorePaths::Upload(action.paths.clone()),
+            action.ignored,
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn set_download_ignored(
+        &mut self,
+        action: &SetDownloadIgnored,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.save_transfer_ignores(
+            &action.workspace_id,
+            TransferIgnorePaths::Download(action.paths.clone()),
+            action.ignored,
+            window,
+            cx,
+        );
+    }
+
+    fn save_transfer_ignores(
+        &self,
+        workspace_id: &str,
+        paths: TransferIgnorePaths,
+        ignored: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(workspace) = DATA_CONTEXT.workspace_summary(workspace_id) else {
+            return;
+        };
+        let window_handle = window.window_handle();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = run_application(async move {
+                APPLICATION
+                    .sftp
+                    .set_transfer_ignores(workspace.profile_id, paths, ignored)
+                    .await
+            })
+            .await
+            {
+                log::warn!("{error}");
+                let _ = cx.update_window(window_handle, |_, window, cx| {
+                    window.push_notification(Notification::error(error), cx);
+                });
+            }
+        })
+        .detach();
+    }
+
     pub(super) fn initialize_projection(
         &mut self,
         workspace_id: String,
@@ -43,6 +112,8 @@ impl SftpView {
                 snapshot: SftpWorkspaceSnapshot::default(),
                 local_navigation_tail: None,
                 remote_navigation_tail: None,
+                local_tree: DirectoryTree::default(),
+                remote_tree: DirectoryTree::default(),
             },
         );
     }
@@ -244,7 +315,7 @@ impl SftpView {
         let task_workspace_id = workspace_id.to_owned();
         cx.spawn(async move |this, cx| {
             match crate::application::run_application(async move { application
-                .sftp.download_checked(task_workspace_id, vec![remote_path])
+                .sftp.download_expanded_entry(task_workspace_id, remote_path)
                 .await }).await
             {
                 Ok(_) => {

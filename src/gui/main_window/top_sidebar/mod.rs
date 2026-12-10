@@ -4,7 +4,7 @@ mod ui;
 
 use gpui_kit::*;
 
-gpui_kit::actions!(title_bar, [CreateSession, OpenSettings, OpenTools]);
+gpui_kit::actions!(title_bar, [CreateSession, OpenTools]);
 
 pub struct AppTitleBar;
 

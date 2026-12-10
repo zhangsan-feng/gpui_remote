@@ -28,6 +28,9 @@ impl InfrastructureContext {
     }
 
     pub(crate) async fn initialize(&self) -> Result<(), String> {
+        tokio::task::spawn_blocking(crate::infrastructure::security::initialize)
+            .await
+            .map_err(|error| format!("初始化凭据加密库任务失败: {error}"))??;
         self.inner
             .storage
             .get_or_try_init(|| async {

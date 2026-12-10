@@ -65,11 +65,13 @@ impl ServicesOperationWindow {
             }
         };
         let settings = Socks5ProxySettings {
+            id: String::new(),
             enabled,
             host: "0.0.0.0".to_owned(),
             port,
             username: self.socks5_username.read(cx).value().to_string(),
             password: self.socks5_password.read(cx).value().to_string(),
+            updated_at: chrono::Utc::now().to_rfc3339(),
         };
         let restart_started_at = std::time::Instant::now();
         self.socks5_busy = true;

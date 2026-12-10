@@ -67,12 +67,41 @@ impl SessionOperationWindow {
                 "配置远程主机与登录凭据",
                 colors,
             ))
+            .when(
+                self.protocol == ConnectionProtocol::SshAndSftp || self.protocol.is_ftp(),
+                |panel| {
+                    panel.child(
+                        h_flex().gap_2().children(
+                            [
+                                (ConnectionProtocol::SshAndSftp, "SSH / SFTP"),
+                                (ConnectionProtocol::Ftp, "FTP"),
+                                (ConnectionProtocol::Ftps, "FTPS（显式）"),
+                            ]
+                            .into_iter()
+                            .map(|(protocol, label)| {
+                                let button =
+                                    Button::new(protocol.storage_key()).small().label(label);
+                                let button = if self.protocol == protocol {
+                                    button.primary()
+                                } else {
+                                    button.outline()
+                                };
+                                button.on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_protocol(protocol, window, cx)
+                                }))
+                            }),
+                        ),
+                    )
+                },
+            )
             .child(Self::field("标题", &self.name, colors))
             .child(Self::field("主机", &self.host, colors))
             .child(Self::field("端口", &self.port, colors))
             .child(Self::field("用户名", &self.username, colors))
             .child(Self::field("密码", &self.password, colors))
-            .child(self.private_key_field(cx))
+            .when(!self.protocol.is_ftp(), |panel| {
+                panel.child(self.private_key_field(cx))
+            })
     }
 
     fn private_key_field(&self, cx: &Context<Self>) -> Div {
@@ -142,12 +171,16 @@ impl SessionOperationWindow {
     }
 
     fn ssh_tunnel_panel(&self, cx: &Context<Self>) -> Div {
+        let placeholder = self
+            .saved_tunnel_selection
+            .as_ref()
+            .map_or("选择 SSH 隧道配置", |choice| choice.name.as_str());
         self.network_config_panel(
             Select::new(&self.tunnel_select)
                 .w_full()
                 .h(px(36.))
                 .rounded_lg()
-                .placeholder("选择 SSH 隧道配置")
+                .placeholder(placeholder.to_owned())
                 .accessibility_label("SSH 隧道配置")
                 .into_any_element(),
             false,
@@ -323,9 +356,12 @@ impl SessionOperationWindow {
                             .children(
                                 FormSection::ALL
                                     .into_iter()
-                                    .filter(|section| {
-                                        *section != FormSection::SshTunnel
-                                            || self.protocol == ConnectionProtocol::SshAndSftp
+                                    .filter(|section| match section {
+                                        FormSection::Connection => true,
+                                        FormSection::Proxy => !self.protocol.is_ftp(),
+                                        FormSection::SshTunnel => {
+                                            self.protocol == ConnectionProtocol::SshAndSftp
+                                        }
                                     })
                                     .map(|section| self.section_option(section, cx)),
                             ),

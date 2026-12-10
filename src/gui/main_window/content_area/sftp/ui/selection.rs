@@ -14,13 +14,6 @@ impl<T: Eq + Hash> MultiSelection<T> {
         self.selected.contains(value)
     }
 
-    pub(crate) fn values(&self) -> Vec<T>
-    where
-        T: Clone,
-    {
-        self.selected.iter().cloned().collect()
-    }
-
     pub(crate) fn toggle(&mut self, value: T, additive: bool) {
         if !additive {
             self.selected.clear();

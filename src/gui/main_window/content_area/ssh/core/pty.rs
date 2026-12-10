@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 
-use crate::domain::terminal::TerminalData;
+use crate::{data_context::TerminalReadSnapshot, domain::terminal::TerminalData};
 
 pub(in crate::gui::main_window::content_area) struct TerminalModel {
     data: RwLock<TerminalData>,
@@ -12,11 +12,11 @@ pub(in crate::gui::main_window::content_area) struct TerminalModel {
 }
 
 impl TerminalModel {
-    pub(crate) fn new(data: TerminalData) -> Self {
+    pub(crate) fn new(snapshot: TerminalReadSnapshot) -> Self {
         Self {
-            data: RwLock::new(data),
-            mcp_snapshot_version: AtomicU64::new(0),
-            gui_snapshot_version: AtomicU64::new(0),
+            data: RwLock::new(snapshot.data.as_ref().clone()),
+            mcp_snapshot_version: AtomicU64::new(snapshot.mcp_snapshot_version),
+            gui_snapshot_version: AtomicU64::new(snapshot.gui_snapshot_version),
         }
     }
 

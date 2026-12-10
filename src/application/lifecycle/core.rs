@@ -33,6 +33,9 @@ impl Application {
         if let Err(error) = self.http_proxy.initialize().await {
             log::error!("启动 HTTP 代理失败: {error}");
         }
+        if let Err(error) = self.lan_sync.initialize(self.clone()).await {
+            log::error!("启动局域网同步服务失败: {error}");
+        }
         self.theme.initialize_runtime().await;
         self.window.initialize().await;
         Ok(())
@@ -76,5 +79,6 @@ impl Application {
         self.ssh_server.shutdown().await;
         self.socks5_proxy.shutdown().await;
         self.http_proxy.shutdown().await;
+        self.lan_sync.shutdown().await;
     }
 }

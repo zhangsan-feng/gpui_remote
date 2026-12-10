@@ -12,16 +12,6 @@ impl SessionComponent {
         &self,
         session: SessionSummary,
         protocol: Protocol,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_workspace_with_tunnel_proxy(session, protocol, false, cx);
-    }
-
-    pub(super) fn open_workspace_with_tunnel_proxy(
-        &self,
-        session: SessionSummary,
-        protocol: Protocol,
-        send_tunnel_proxy_exports: bool,
         _cx: &mut Context<Self>,
     ) {
         log::debug!(
@@ -38,7 +28,6 @@ impl SessionComponent {
                 protocol,
                 ip: session.host,
                 title: session.name,
-                send_tunnel_proxy_exports,
             },
         );
     }

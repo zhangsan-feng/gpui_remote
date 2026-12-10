@@ -1,9 +1,12 @@
 use anyhow::{Context as _, Result, anyhow};
 use gpui_kit::{Context, Pixels, Point, Window};
 
-use crate::application::session::model::SessionSummary;
+use crate::{
+    application::{APPLICATION, run_application, session::model::SessionSummary},
+    domain::session::SessionGroupTarget,
+};
 
-use super::{SessionComponent, tree::SidebarRow};
+use super::{SessionComponent, SessionDropTarget, tree::SidebarRow};
 
 impl SessionComponent {
     pub(super) fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
@@ -20,13 +23,7 @@ impl SessionComponent {
                     return;
                 }
                 match result {
-                    Ok(mut sidebar) => {
-                        sidebar.sessions.sort_by_key(|session| {
-                            this.sessions
-                                .iter()
-                                .position(|old| old.id == session.id)
-                                .unwrap_or(usize::MAX)
-                        });
+                    Ok(sidebar) => {
                         this.sessions = sidebar.sessions;
                         this.groups = sidebar.groups;
                         this.core_err = None;
@@ -62,49 +59,67 @@ impl SessionComponent {
 }
 
 impl SessionComponent {
-    pub(super) fn move_session(&mut self, from: &str, target: &str, cx: &mut Context<Self>) {
-        let Some(from_index) = self.sessions.iter().position(|session| session.id == from) else {
+    fn move_session(&mut self, from: &str, target: &str, cx: &mut Context<Self>) {
+        let drop_target = self.reorder_drop_target(from, target);
+        self.set_drop_target(None, cx);
+        let Some(SessionDropTarget::Reorder(target_id, after)) = drop_target else {
             return;
         };
-        let Some(target_index) = self
+        let group_id = self
             .sessions
             .iter()
-            .position(|session| session.id == target)
-        else {
-            return;
-        };
-        self.drop_target = None;
-        if from_index != target_index
-            && self.sessions[from_index].group_id == self.sessions[target_index].group_id
-        {
-            let session = self.sessions.remove(from_index);
-            self.sessions.insert(target_index, session);
-            log::debug!(
-                "Session drag completed: session_id={from}, from={from_index}, to={target_index}"
-            );
-        }
-        cx.notify();
+            .find(|session| session.id == from)
+            .and_then(|session| session.group_id.clone());
+        let session_id = from.to_owned();
+        let application = APPLICATION.clone();
+        self.session_move_pending = true;
+        cx.spawn(async move |this, cx| {
+            let result = run_application(async move {
+                application
+                    .sessions
+                    .reorder_sidebar_session(group_id, session_id, target_id, after)
+                    .await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.session_move_pending = false;
+                match result {
+                    Ok(()) => this.refresh_sessions(cx),
+                    Err(error) => {
+                        log::warn!("{error}");
+                        this.set_error(anyhow!(error), cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }
 
 impl SessionComponent {
     pub(super) fn set_drop_target_for(&mut self, from: &str, target: &str, cx: &mut Context<Self>) {
+        self.set_drop_target(self.reorder_drop_target(from, target), cx);
+    }
+
+    fn reorder_drop_target(&self, from: &str, target: &str) -> Option<SessionDropTarget> {
+        if self.session_move_pending {
+            return None;
+        }
         let from_index = self.sessions.iter().position(|session| session.id == from);
         let target_index = self
             .sessions
             .iter()
             .position(|session| session.id == target);
         // The whole row is a target: moving down inserts after it, moving up before it.
-        let target = from_index.zip(target_index).and_then(|(from, to)| {
+        from_index.zip(target_index).and_then(|(from, to)| {
             (from != to && self.sessions[from].group_id == self.sessions[to].group_id)
-                .then(|| (target.to_owned(), from < to))
-        });
-        self.set_drop_target(target, cx);
+                .then(|| SessionDropTarget::Reorder(target.to_owned(), from < to))
+        })
     }
 
     pub(super) fn set_drop_target(
         &mut self,
-        target: Option<(String, bool)>,
+        target: Option<SessionDropTarget>,
         cx: &mut Context<Self>,
     ) {
         if self.drop_target != target {
@@ -116,6 +131,68 @@ impl SessionComponent {
 }
 
 impl SessionComponent {
+    pub(super) fn can_drop_in_group(&self, session_id: &str, group_id: Option<&str>) -> bool {
+        !self.session_move_pending
+            && self
+                .sessions
+                .iter()
+                .any(|session| session.id == session_id && session.group_id.as_deref() != group_id)
+            && group_id.is_none_or(|group_id| self.groups.iter().any(|group| group.id == group_id))
+    }
+
+    pub(super) fn finish_drag_on_group(
+        &mut self,
+        target: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !cx.has_active_drag() {
+            return;
+        }
+        let Some(session_id) = self.drag_source.take() else {
+            return;
+        };
+        self.set_drop_target(None, cx);
+        cx.stop_active_drag(window);
+        cx.stop_propagation();
+        cx.notify();
+        if !self.can_drop_in_group(&session_id, target) {
+            return;
+        }
+
+        log::debug!("session_drag_group_drop session_id={session_id} group_id={target:?}");
+        self.session_move_pending = true;
+        let application = APPLICATION.clone();
+        let target = SessionGroupTarget::Existing(target.map(str::to_owned));
+        cx.spawn(async move |this, cx| {
+            let moved_session_id = session_id.clone();
+            let result = run_application(async move {
+                application
+                    .sessions
+                    .move_session_to_group(moved_session_id, target)
+                    .await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.session_move_pending = false;
+                match result {
+                    Ok(group_id) => {
+                        this.reveal_group(group_id.as_deref());
+                        this.refresh_sessions(cx);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        log::warn!(
+                            "session_drag_group_move_failed session_id={session_id} error={error}"
+                        );
+                        this.set_error(anyhow!(error), cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(super) fn finish_drag_on(
         &mut self,
         target: &str,
@@ -149,13 +226,15 @@ impl SessionComponent {
         // the target's capture handler has had a chance to finish this event.
         let owner = cx.entity();
         cx.defer(move |cx| {
-            owner.update(cx, |this, _| {
+            owner.update(cx, |this, cx| {
                 log::debug!(
                     "session_drag_clear_deferred source={:?} target={:?}",
                     this.drag_source,
                     this.drop_target
                 );
-                this.drag_source = None;
+                if this.drag_source.take().is_some() {
+                    cx.notify();
+                }
             })
         });
     }
@@ -164,19 +243,26 @@ impl SessionComponent {
 impl SessionComponent {
     pub(super) fn trailing_drop_target(
         &self,
+        from: &str,
         position: Point<Pixels>,
         cx: &Context<Self>,
-    ) -> Option<String> {
+    ) -> Option<SessionDropTarget> {
         if !self.scroll.bounds().contains(&position) {
             return None;
         }
-        let last_index = self.scroll.children_count().checked_sub(1)?;
-        let last_bounds = self.scroll.bounds_for_item(last_index)?;
-        if position.y < last_bounds.bottom() + self.scroll.offset().y {
+        // The last child leaves room to drop below the final row even in a full viewport.
+        let spacer_index = self.scroll.children_count().checked_sub(1)?;
+        let spacer_bounds = self.scroll.bounds_for_item(spacer_index)?;
+        if position.y < spacer_bounds.top() + self.scroll.offset().y {
             return None;
         }
-        match self.visible_rows(cx).last()? {
-            SidebarRow::Session(session, _) => Some(session.id.clone()),
+        let rows = self.visible_rows(cx);
+        let last_row = rows.last()?;
+        if self.can_drop_in_group(from, None) {
+            return Some(SessionDropTarget::Ungrouped);
+        }
+        match last_row {
+            SidebarRow::Session(session, _) => self.reorder_drop_target(from, &session.id),
             SidebarRow::Group(..) => None,
         }
     }
@@ -187,15 +273,20 @@ impl SessionComponent {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.drag_source.is_none() || !cx.has_active_drag() {
+        let Some(from) = self.drag_source.as_deref() else {
+            return;
+        };
+        if !cx.has_active_drag() {
             return;
         }
-        if let Some(target) = self.trailing_drop_target(position, cx) {
+        if let Some(target) = self.trailing_drop_target(from, position, cx) {
             log::debug!(
-                "session_drag_release_blank source={:?} target={target} position={position:?}",
-                self.drag_source
+                "session_drag_release_blank source={from} target={target:?} position={position:?}"
             );
-            self.finish_drag_on(&target, window, cx);
+            match target {
+                SessionDropTarget::Ungrouped => self.finish_drag_on_group(None, window, cx),
+                SessionDropTarget::Reorder(id, _) => self.finish_drag_on(&id, window, cx),
+            }
         }
     }
 }

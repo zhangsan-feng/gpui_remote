@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::domain::{
     http_proxy::HttpProxyStatus,
+    lan_sync::LanSyncStatus,
     port_forward::PortForwardStatus,
     session::{ConnectionProtocol, Protocol},
     socks5_proxy::Socks5ProxyStatus,
@@ -33,4 +34,5 @@ pub(crate) struct DataSnapshot {
     pub(crate) socks5_proxy: Socks5ProxyStatus,
     pub(crate) http_proxy: HttpProxyStatus,
     pub(crate) port_forward_statuses: HashMap<String, PortForwardStatus>,
+    pub(crate) lan_sync: LanSyncStatus,
 }

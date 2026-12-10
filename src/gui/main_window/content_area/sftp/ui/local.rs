@@ -1,8 +1,9 @@
+use super::super::core::TreeRow;
 use super::super::{
-    DeleteLocalEntry, DragPreviewRemoteToLocalItem, SftpView, StopWatchingLocalPath,
-    UploadLocalEntry, WatchLocalPath,
+    DeleteLocalEntry, DragPreviewRemoteToLocalItem, SetUploadIgnored, SftpView,
+    StopWatchingLocalPath, UploadLocalEntry, WatchLocalPath,
 };
-use super::PathTarget;
+use super::{PathTarget, sync_tree_list};
 use std::path::PathBuf;
 
 use gpui_kit::component::{
@@ -42,33 +43,64 @@ impl SftpView {
     ) -> impl IntoElement {
         let colors = cx.theme();
         let menu_view = cx.entity();
+        let workspace_id = self.selected_workspace_id.clone();
+        let ignore_rules = workspace_id
+            .as_deref()
+            .and_then(|id| self.projections.get(id))
+            .map(|projection| projection.snapshot.ignore_rules.clone())
+            .unwrap_or_default();
+        let rows = self.directory_rows(PathTarget::Local, &snapshot.entries);
+        let selected_paths = rows
+            .iter()
+            .filter_map(|row| match row {
+                TreeRow::Entry { entry, .. } => {
+                    let path = PathBuf::from(&entry.path);
+                    self.local_selection.contains(&path).then_some(path)
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        sync_tree_list(&self.local_list_state, rows.len());
         let content = if snapshot.entries.is_empty() && !snapshot.loading {
             self.empty_directory("桌面目录为空", cx).into_any_element()
         } else {
-            let entries = snapshot.entries.clone();
             let selection = self.local_selection.clone();
-            let selected_paths = selection.values();
+            let selected_paths = selected_paths.clone();
             let watched_paths = self.local_watched_paths();
             let view = cx.weak_entity();
-            list(self.local_list_state.clone(), move |index, _, cx| {
-                entries
-                    .get(index)
-                    .cloned()
-                    .map(|entry| {
+            let row_ignore_rules = ignore_rules.clone();
+            list(
+                self.local_list_state.clone(),
+                move |index, _, cx| match rows.get(index).cloned() {
+                    Some(TreeRow::Entry {
+                        entry,
+                        depth,
+                        expanded,
+                    }) => {
                         let path = PathBuf::from(&entry.path);
                         let selected = selection.contains(&path);
                         let watched = watched_paths.contains(&path);
+                        let ignored = row_ignore_rules.ignores_upload(&path);
                         Self::local_row(
                             entry,
+                            depth,
+                            expanded,
                             view.clone(),
                             selected,
                             watched,
+                            ignored,
                             selected_paths.clone(),
                             cx,
                         )
-                    })
-                    .unwrap_or_else(|| div().into_any_element())
-            })
+                    }
+                    Some(TreeRow::Status {
+                        depth,
+                        message,
+                        failed,
+                    }) => Self::tree_status(depth, message, failed, cx),
+                    None => div().into_any_element(),
+                },
+            )
             .size_full()
             .into_any_element()
         };
@@ -166,8 +198,8 @@ impl SftpView {
                 });
                 let paths = {
                     let view = menu_view.read(menu_cx);
-                    if view.local_selection.contains(&path) {
-                        view.local_selection.values()
+                    if view.local_selection.contains(&path) && selected_paths.contains(&path) {
+                        selected_paths.clone()
                     } else {
                         vec![path.clone()]
                     }
@@ -181,9 +213,23 @@ impl SftpView {
                             .read(menu_cx)
                             .is_local_path_watched(workspace_id, &path)
                     });
-                let menu = menu
-                    .menu("上传", Box::new(UploadLocalEntry(paths.clone())))
-                    .menu("删除", Box::new(DeleteLocalEntry(paths)));
+                let mut menu = menu.menu("上传", Box::new(UploadLocalEntry(paths.clone())));
+                if let Some(workspace_id) = &workspace_id {
+                    let ignored = !paths.iter().all(|path| ignore_rules.uploads.contains(path));
+                    menu = menu.menu(
+                        if ignored {
+                            "上传时忽略"
+                        } else {
+                            "取消上传忽略"
+                        },
+                        Box::new(SetUploadIgnored {
+                            workspace_id: workspace_id.clone(),
+                            paths: paths.clone(),
+                            ignored,
+                        }),
+                    );
+                }
+                let menu = menu.menu("删除", Box::new(DeleteLocalEntry(paths)));
                 if is_watching {
                     menu.menu("停止监听", Box::new(StopWatchingLocalPath(path)))
                 } else {
@@ -194,9 +240,12 @@ impl SftpView {
 
     fn local_row(
         entry: SftpEntrySummary,
+        depth: usize,
+        expanded: bool,
         view: WeakEntity<SftpView>,
         selected: bool,
         watched: bool,
+        ignored: bool,
         selected_paths: Vec<PathBuf>,
         cx: &mut App,
     ) -> AnyElement {
@@ -234,10 +283,17 @@ impl SftpView {
             .when(watched, move |this| this.bg(watched_background))
             .when(selected, |this| this.bg(ui_colors.list_active))
             .cursor_pointer()
-            .child(Self::entry_name(entry.name, is_directory, cx))
+            .child(Self::entry_name(
+                entry.clone(),
+                depth,
+                expanded,
+                ignored,
+                PathTarget::Local,
+                view,
+                cx,
+            ))
             .child(
-                div()
-                    .w(px(86.))
+                Self::size_column()
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(if is_directory {
@@ -247,8 +303,7 @@ impl SftpView {
                     }),
             )
             .child(
-                div()
-                    .w(px(132.))
+                Self::modified_column()
                     .text_xs()
                     .text_color(colors.muted_foreground)
                     .child(Self::format_local_modified(entry.modified_at)),

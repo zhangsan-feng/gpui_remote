@@ -131,12 +131,15 @@ impl ServicesOperationWindow {
         }
 
         let application = crate::application::APPLICATION.clone();
+        let current = application.mcp.current_settings();
         let settings = McpSettings {
+            id: current.id,
             enabled,
             token_enabled: self.mcp_token_enabled,
             host: "0.0.0.0".to_owned(),
             port,
             token,
+            updated_at: chrono::Utc::now().to_rfc3339(),
         };
         let restart_started_at = Instant::now();
         self.mcp_busy = true;

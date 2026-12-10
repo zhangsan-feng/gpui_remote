@@ -13,6 +13,7 @@ use crate::domain::session::SessionProfile;
 
 struct SessionState {
     profiles: RwLock<HashMap<String, SessionProfile>>,
+    tunnel_lifecycle: tokio::sync::Mutex<()>,
 }
 
 #[derive(Clone)]

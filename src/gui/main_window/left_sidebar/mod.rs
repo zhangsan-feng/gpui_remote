@@ -39,6 +39,14 @@ struct MoveToGroup(String);
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = left_session, no_json)]
+struct RenameGroup(String);
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = left_session, no_json)]
+struct DeleteGroup(String);
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = left_session, no_json)]
 struct DeleteSession(String);
 
 pub struct SessionComponent {
@@ -46,14 +54,21 @@ pub struct SessionComponent {
     gui_scope: EntityId,
     scroll: ScrollHandle,
     selected_id: Option<String>,
-    drop_target: Option<(String, bool)>,
+    drop_target: Option<SessionDropTarget>,
     drag_source: Option<String>,
+    session_move_pending: bool,
     sessions: Vec<SessionSummary>,
     groups: Vec<SessionGroup>,
     collapsed_groups: HashSet<String>,
     core_err: Option<Error>,
     search_input: Entity<InputState>,
     refresh_generation: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum SessionDropTarget {
+    Reorder(String, bool),
+    Ungrouped,
 }
 
 impl SessionComponent {
@@ -65,6 +80,7 @@ impl SessionComponent {
             selected_id: None,
             drop_target: None,
             drag_source: None,
+            session_move_pending: false,
             sessions: Vec::new(),
             groups: Vec::new(),
             collapsed_groups: HashSet::new(),
@@ -108,6 +124,23 @@ impl SessionComponent {
                         }
                         GuiEvent::ThemeColorChanged => {
                             cx.notify();
+                        }
+                        GuiEvent::ReloadTheme => {
+                            let application = crate::application::APPLICATION.clone();
+                            cx.spawn(async move |_, cx| {
+                                let settings = crate::application::run_application(async move {
+                                    Ok(application.theme.load_settings().await)
+                                })
+                                .await;
+                                if let Ok(settings) = settings {
+                                    let _ = cx.update(|cx| {
+                                        crate::gui::component::theme::reload_from_settings(
+                                            cx, settings,
+                                        );
+                                    });
+                                }
+                            })
+                            .detach();
                         }
                         _ => {}
                     })

@@ -69,11 +69,13 @@ impl InfrastructureContext {
     pub(crate) fn mcp_settings(&self) -> crate::application::mcp::McpSettings {
         let settings = self.current_mcp_settings();
         crate::application::mcp::McpSettings {
+            id: settings.id,
             enabled: settings.enabled,
             token_enabled: settings.token_enabled,
             host: settings.host,
             port: settings.port,
             token: settings.token,
+            updated_at: settings.updated_at,
         }
     }
 
@@ -84,22 +86,26 @@ impl InfrastructureContext {
         let infrastructure = self.clone();
         Box::pin(async move {
             let settings = McpSettings {
+                id: settings.id,
                 enabled: settings.enabled,
                 token_enabled: settings.token_enabled,
                 host: settings.host,
                 port: settings.port,
                 token: settings.token,
+                updated_at: settings.updated_at,
             };
             let settings =
                 tokio::task::spawn_blocking(move || infrastructure.update_mcp_settings(settings))
                     .await
                     .map_err(|error| format!("更新 MCP 配置任务失败: {error}"))??;
             Ok(crate::application::mcp::McpSettings {
+                id: settings.id,
                 enabled: settings.enabled,
                 token_enabled: settings.token_enabled,
                 host: settings.host,
                 port: settings.port,
                 token: settings.token,
+                updated_at: settings.updated_at,
             })
         })
     }

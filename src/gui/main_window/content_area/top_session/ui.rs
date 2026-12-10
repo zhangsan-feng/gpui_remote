@@ -247,15 +247,14 @@ fn tab_surface(
         TerminalStatus::Disconnected => (colors.muted_foreground, "已断开"),
         TerminalStatus::Failed => (colors.danger, "失败"),
     };
-    let (badge_background, badge_foreground) =
-        if profile.protocol == crate::domain::session::Protocol::Sftp {
-            (
-                cx.theme().sidebar_accent,
-                cx.theme().sidebar_accent_foreground,
-            )
-        } else {
-            (colors.accent, colors.accent_foreground)
-        };
+    let (badge_background, badge_foreground) = if profile.protocol.is_file_transfer() {
+        (
+            cx.theme().sidebar_accent,
+            cx.theme().sidebar_accent_foreground,
+        )
+    } else {
+        (colors.accent, colors.accent_foreground)
+    };
     h_flex()
         .relative()
         .w_auto()

@@ -1,7 +1,7 @@
 use super::NetworkConfigEditor;
 use crate::domain::{
     network_config::{NamedConfig, NetworkConfigs},
-    session::{ProxyConfig, SshReverseTunnelConfig},
+    session::{ProxyConfig, ProxyProtocol, SshReverseTunnelConfig},
 };
 use gpui_kit::*;
 
@@ -11,6 +11,7 @@ impl NetworkConfigEditor {
             return;
         }
         let configs = crate::data_context::DATA_CONTEXT.network_configs();
+        self.proxy_protocol = ProxyProtocol::default();
         let mut address = if self.proxy {
             String::new()
         } else {
@@ -27,6 +28,7 @@ impl NetworkConfigEditor {
         if let Some(id) = &id {
             if self.proxy {
                 if let Some(p) = configs.proxies.iter().find(|p| &p.id == id) {
+                    self.proxy_protocol = p.config.protocol;
                     address = p.config.host.clone();
                     port = p.config.port.to_string();
                     username = p.config.username.clone();
@@ -65,16 +67,19 @@ impl NetworkConfigEditor {
                 .ok_or_else(|| "端口范围为 1–65535".into())
         };
         let mut configs = NetworkConfigs::default();
+        let updated_at = chrono::Utc::now().to_rfc3339();
         if self.proxy {
             configs.proxies.push(NamedConfig {
                 id,
                 name: String::new(),
                 config: ProxyConfig {
+                    protocol: self.proxy_protocol,
                     host: self.address.read(cx).value().trim().into(),
                     port: port(&self.port)?,
                     username: self.username.read(cx).value().trim().into(),
                     password: self.password.read(cx).value().to_string(),
                 },
+                updated_at,
             });
         } else {
             configs.tunnels.push(NamedConfig {
@@ -85,9 +90,33 @@ impl NetworkConfigEditor {
                     forward_address: self.address.read(cx).value().trim().into(),
                     forward_port: port(&self.forward_port)?,
                 },
+                updated_at,
             });
         }
         Ok(configs)
+    }
+
+    pub(super) fn select_proxy_protocol(
+        &mut self,
+        protocol: ProxyProtocol,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.busy || self.proxy_protocol == protocol {
+            return;
+        }
+        let default_port = |protocol| match protocol {
+            ProxyProtocol::Socks5 => "1080",
+            ProxyProtocol::Http => "8080",
+        };
+        if self.editing.is_none() && self.port.read(cx).value() == default_port(self.proxy_protocol)
+        {
+            self.port.update(cx, |input, cx| {
+                input.set_value(default_port(protocol), window, cx);
+            });
+        }
+        self.proxy_protocol = protocol;
+        cx.notify();
     }
 
     pub(super) fn cancel_edit(&mut self, cx: &mut Context<Self>) {

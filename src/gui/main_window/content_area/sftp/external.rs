@@ -1,9 +1,6 @@
 use gpui_kit::*;
 
-use crate::{
-    data_context::{DATA_CONTEXT, DataContext, DataSnapshot},
-    domain::session::Protocol,
-};
+use crate::data_context::{DATA_CONTEXT, DataContext, DataSnapshot};
 
 use super::SftpView;
 
@@ -41,6 +38,12 @@ impl SftpView {
             self.transfers = snapshot.transfers.clone();
         }
         if let Some(projection) = self.projections.get_mut(workspace_id) {
+            if projection.snapshot.local.path != snapshot.local.path {
+                projection.local_tree.clear();
+            }
+            if projection.snapshot.remote.path != snapshot.remote.path {
+                projection.remote_tree.clear();
+            }
             projection.snapshot = snapshot;
         }
     }
@@ -53,7 +56,7 @@ impl SftpView {
         let existing = self.projections.keys().cloned().collect::<Vec<_>>();
         for workspace_id in existing {
             if !snapshot.workspaces.iter().any(|workspace| {
-                workspace.workspace_id == workspace_id && workspace.protocol == Protocol::Sftp
+                workspace.workspace_id == workspace_id && workspace.protocol.is_file_transfer()
             }) {
                 self.close(&workspace_id);
             }
@@ -63,7 +66,7 @@ impl SftpView {
         for workspace in snapshot
             .workspaces
             .iter()
-            .filter(|workspace| workspace.protocol == Protocol::Sftp)
+            .filter(|workspace| workspace.protocol.is_file_transfer())
         {
             let is_new = !self.projections.contains_key(&workspace.workspace_id);
             if is_new {
@@ -86,6 +89,9 @@ impl SftpView {
                 self.local_restore_requests.remove(previous_workspace_id);
             }
             self.selected_workspace_id = selected.cloned();
+            self.remote_selection.clear();
+            self.remote_context_entry = None;
+            self.local_context_path = None;
             self.remote_list_state.reset_with_uniform_height(0, px(38.));
             if let Some(workspace_id) = selected {
                 self.restore_local_path(workspace_id, cx);

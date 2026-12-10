@@ -1,4 +1,3 @@
-use crate::domain::session::Protocol;
 use crate::event_bus::{EVENT_BUS, refresh_gui::GuiComponent};
 
 use super::super::DataContext;
@@ -19,7 +18,7 @@ impl DataContext {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if !snapshot.workspaces.iter().any(|workspace| {
-            workspace.workspace_id == workspace_id && workspace.protocol == Protocol::Sftp
+            workspace.workspace_id == workspace_id && workspace.protocol.is_file_transfer()
         }) {
             return None;
         }

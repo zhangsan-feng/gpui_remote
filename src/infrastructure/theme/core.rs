@@ -11,6 +11,9 @@ pub(crate) async fn load() -> Result<ThemeSettings, String> {
         Ok(bytes) => {
             let mut settings: ThemeSettings = serde_json::from_slice(&bytes)
                 .map_err(|error| format!("解析主题设置失败: {error}"))?;
+            if uuid::Uuid::parse_str(settings.id.trim()).is_err() {
+                settings.id = uuid::Uuid::new_v4().to_string();
+            }
             if let Some(wallpaper) = settings.wallpaper.as_mut() {
                 let path = PathBuf::from(&*wallpaper);
                 if path.is_relative() {
@@ -28,7 +31,10 @@ pub(crate) async fn load() -> Result<ThemeSettings, String> {
     }
 }
 
-pub(crate) async fn save(settings: ThemeSettings) -> Result<(), String> {
+pub(crate) async fn save(mut settings: ThemeSettings) -> Result<(), String> {
+    if uuid::Uuid::parse_str(settings.id.trim()).is_err() {
+        settings.id = uuid::Uuid::new_v4().to_string();
+    }
     if let Some(parent) = settings_path().parent() {
         tokio::fs::create_dir_all(parent)
             .await

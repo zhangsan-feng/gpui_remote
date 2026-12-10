@@ -9,6 +9,8 @@ pub(crate) struct PortForwardRule {
     pub(crate) target_port: u16,
     #[serde(default)]
     pub(crate) enabled: bool,
+    #[serde(default)]
+    pub(crate) updated_at: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

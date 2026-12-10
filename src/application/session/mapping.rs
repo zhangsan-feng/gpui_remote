@@ -23,7 +23,8 @@ pub(crate) fn map_session_summary(
         port: profile.port,
         username: profile.username,
         connection_protocol: profile.connection_protocol,
-        ssh_tunnel_configured: profile.ssh_reverse_tunnel.is_some(),
+        ssh_tunnel_configured: profile.ssh_tunnel_config_id.is_some()
+            || profile.ssh_reverse_tunnel.is_some(),
         ssh_tunnel_active,
     }
 }

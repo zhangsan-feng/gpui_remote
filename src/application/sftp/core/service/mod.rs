@@ -11,7 +11,7 @@ use std::{
 use crate::{data_context::DATA_CONTEXT, infrastructure::INFRASTRUCTURE};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
-use crate::domain::session::{Protocol, SessionProfile};
+use crate::domain::{session::SessionProfile, sftp::TransferIgnorePaths};
 
 use super::{LocalSnapshot, LocalWatchRuntime, SftpCommand, SftpModel, remote};
 
@@ -24,6 +24,7 @@ pub struct SftpApplication {
 pub(super) struct SftpApplicationInner {
     pub(super) runtimes: RwLock<HashMap<String, SftpRuntime>>,
     pub(super) local_watchers: RwLock<HashMap<String, HashMap<PathBuf, LocalWatchRuntime>>>,
+    ignore_rules_write: Mutex<()>,
 }
 
 pub(super) struct SftpRuntime {
@@ -47,28 +48,30 @@ impl SftpApplication {
             inner: Arc::new(SftpApplicationInner {
                 runtimes: RwLock::new(HashMap::new()),
                 local_watchers: RwLock::new(HashMap::new()),
+                ignore_rules_write: Mutex::new(()),
             }),
             sessions,
         }
     }
 
-    pub async fn open(
-        &self,
-        workspace_id: String,
-        profile: SessionProfile,
-        initial_remote_path: Option<String>,
-        initial_local_path: Option<PathBuf>,
-    ) -> Result<(), String> {
+    pub async fn open(&self, workspace_id: String, profile: SessionProfile) -> Result<(), String> {
         log::debug!(
             "SFTP application open started: workspace_id={workspace_id}, profile_id={}, host={}, port={}",
             profile.id,
             profile.host,
             profile.port
         );
-        if profile.protocol != Protocol::Sftp {
+        if !profile.protocol.is_file_transfer() {
             return Err(format!("SFTP 模块不支持 {} 协议", profile.protocol));
         }
-        let local_path = match initial_local_path {
+        let ignore_rules_guard = self.inner.ignore_rules_write.lock().await;
+        let state = INFRASTRUCTURE
+            .read_sftp_state(profile.id.clone())
+            .await
+            .map_err(|error| format!("读取文件会话状态失败: {error:#}"))?
+            .unwrap_or_default();
+        let initial_remote_path = state.remote_path;
+        let local_path = match state.local_path {
             Some(path) => path,
             None => INFRASTRUCTURE
                 .default_directory()
@@ -88,10 +91,13 @@ impl SftpApplication {
                 return Err(format!("SFTP 会话已打开: {workspace_id}"));
             }
             let model = Arc::new(DATA_CONTEXT.sftp_model(workspace_id.clone()));
-            if !model.set_local_snapshot(LocalSnapshot {
-                path: local_path,
-                ..LocalSnapshot::default()
-            }) {
+            if !model.initialize_workspace(
+                LocalSnapshot {
+                    path: local_path,
+                    ..LocalSnapshot::default()
+                },
+                state.ignore_rules,
+            ) {
                 return Err(format!("SFTP 工作区已关闭: {workspace_id}"));
             }
             let (commands, command_receiver) = mpsc::unbounded_channel();
@@ -122,6 +128,7 @@ impl SftpApplication {
                 },
             );
         }
+        drop(ignore_rules_guard);
         log::debug!("SFTP application runtime registered: workspace_id={workspace_id}");
         let local_path = self.local_directory_snapshot(&workspace_id)?.path;
         let _ = self
@@ -131,6 +138,28 @@ impl SftpApplication {
             return Err(format!("SFTP 工作区已关闭: {workspace_id}"));
         }
         log::debug!("SFTP application open finished: workspace_id={workspace_id}");
+        Ok(())
+    }
+
+    pub(in crate::application::sftp) async fn save_transfer_ignores(
+        &self,
+        profile_id: String,
+        paths: TransferIgnorePaths,
+        ignored: bool,
+    ) -> Result<(), String> {
+        let _ignore_rules_guard = self.inner.ignore_rules_write.lock().await;
+        let rules = INFRASTRUCTURE
+            .update_transfer_ignores(profile_id.clone(), paths, ignored)
+            .await
+            .map_err(|error| format!("保存文件传输忽略规则失败: {error:#}"))?;
+        let rules = Arc::new(rules);
+        for workspace in DATA_CONTEXT.workspace_snapshot().workspaces {
+            if workspace.profile_id == profile_id && workspace.protocol.is_file_transfer() {
+                DATA_CONTEXT
+                    .sftp_model(workspace.workspace_id)
+                    .set_ignore_rules(rules.clone());
+            }
+        }
         Ok(())
     }
 

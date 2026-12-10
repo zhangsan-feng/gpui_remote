@@ -3,7 +3,9 @@ pub(crate) mod agent_mcp;
 mod clipboard;
 mod connection;
 mod database;
+mod ftp;
 mod http_proxy;
+mod lan_sync;
 mod lifecycle;
 mod local_fs;
 pub(crate) mod logging;
@@ -11,6 +13,7 @@ pub(crate) mod paths;
 mod port_forward;
 mod port_test;
 pub mod proxy;
+pub(crate) mod security;
 mod sftp;
 mod sftp_server;
 mod socks5_proxy;
@@ -35,6 +38,7 @@ struct InfrastructureContextInner {
     socks5_proxy: socks5_proxy::Socks5ProxyController,
     http_proxy: http_proxy::HttpProxyController,
     port_forward: Arc<port_forward::PortForwardController>,
+    lan_sync: lan_sync::LanSyncController,
 }
 
 #[derive(Clone)]
@@ -54,6 +58,7 @@ impl InfrastructureContext {
                 socks5_proxy: socks5_proxy::Socks5ProxyController::new(),
                 http_proxy: http_proxy::HttpProxyController::new(),
                 port_forward: port_forward::PortForwardController::new(),
+                lan_sync: lan_sync::LanSyncController::new(),
             }),
         }
     }

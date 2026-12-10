@@ -1,10 +1,13 @@
 use std::{
     path::Path,
-    sync::atomic::Ordering,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 
-use crate::domain::{sftp::SftpEntry, terminal::TerminalStatus};
+use crate::domain::{
+    sftp::{SftpEntry, TransferIgnoreRules},
+    terminal::TerminalStatus,
+};
 
 use super::super::state::SftpWorkspaceData;
 use super::super::{
@@ -36,9 +39,43 @@ impl SftpModel {
             .unwrap_or_default()
     }
 
-    pub(crate) fn set_local_snapshot(&self, snapshot: LocalSnapshot) -> bool {
+    pub(crate) fn ignore_rules(&self) -> Arc<TransferIgnoreRules> {
+        self.read_state(|state| state.ignore_rules.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn transfer_ignore_rules(
+        &self,
+        transfer_id: u64,
+    ) -> Option<Arc<TransferIgnoreRules>> {
+        self.read_state(|state| {
+            state
+                .transfers
+                .iter()
+                .find(|record| record.id == transfer_id)
+                .map(|record| record.ignore_rules.clone())
+        })
+        .flatten()
+    }
+
+    pub(crate) fn set_ignore_rules(&self, rules: Arc<TransferIgnoreRules>) {
+        let _ = self.edit_state(move |state| {
+            if state.ignore_rules == rules {
+                return ((), false);
+            }
+            state.ignore_rules = rules;
+            ((), true)
+        });
+    }
+
+    pub(crate) fn initialize_workspace(
+        &self,
+        snapshot: LocalSnapshot,
+        rules: TransferIgnoreRules,
+    ) -> bool {
         self.edit_state(move |state| {
             state.local = snapshot;
+            state.ignore_rules = Arc::new(rules);
             ((), true)
         })
         .is_some()

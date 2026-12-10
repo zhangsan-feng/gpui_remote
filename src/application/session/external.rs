@@ -1,5 +1,7 @@
 use crate::{
-    application::{Application, ApplicationResult},
+    application::{Application, ApplicationResult, network_config::CONFIG_WRITE},
+    data_context::DATA_CONTEXT,
+    domain::network_config::NetworkConfigs,
     domain::session::{NewSession, Protocol, SessionGroupTarget, SessionProfile},
     infrastructure::INFRASTRUCTURE,
 };
@@ -24,10 +26,22 @@ impl SessionApplication {
             .ok_or_else(|| format!("连接配置不存在: {missing_id}"))
     }
 
+    pub(super) async fn find_connection_profile(
+        &self,
+        id: String,
+    ) -> ApplicationResult<SessionProfile> {
+        let _write = CONFIG_WRITE.lock().await;
+        let mut profile = self.find_profile(id).await?;
+        resolve_network_configs(&mut profile, &DATA_CONTEXT.network_configs())?;
+        Ok(profile)
+    }
+
     pub(crate) async fn create_profile(
         &self,
-        draft: NewSession,
+        mut draft: NewSession,
     ) -> ApplicationResult<SessionProfile> {
+        let _write = CONFIG_WRITE.lock().await;
+        validate_network_choices(&mut draft)?;
         draft.validate().map_err(str::to_owned)?;
         INFRASTRUCTURE
             .create_session(draft)
@@ -38,8 +52,10 @@ impl SessionApplication {
     pub(crate) async fn update_profile(
         &self,
         id: String,
-        draft: NewSession,
+        mut draft: NewSession,
     ) -> ApplicationResult<SessionProfile> {
+        let _write = CONFIG_WRITE.lock().await;
+        validate_network_choices(&mut draft)?;
         draft.validate().map_err(str::to_owned)?;
         INFRASTRUCTURE.close_ssh_reverse_tunnel(&id).await;
         INFRASTRUCTURE
@@ -86,22 +102,102 @@ impl SessionApplication {
         })
     }
 
+    pub(crate) async fn create_session_group(
+        &self,
+        parent_id: Option<String>,
+        name: String,
+    ) -> ApplicationResult<String> {
+        let name = validated_group_name(&name)?;
+        INFRASTRUCTURE
+            .create_session_group(parent_id, name)
+            .await
+            .map_err(|error| format!("新建分组失败: {error:#}"))
+    }
+
+    pub(crate) async fn reorder_sidebar_session(
+        &self,
+        group_id: Option<String>,
+        session_id: String,
+        target_id: String,
+        after: bool,
+    ) -> ApplicationResult<()> {
+        if session_id == target_id {
+            return Ok(());
+        }
+        INFRASTRUCTURE
+            .reorder_sidebar_session(group_id, session_id, target_id, after)
+            .await
+            .map_err(|error| format!("保存会话排序失败: {error:#}"))
+    }
+
+    pub(crate) async fn rename_session_group(
+        &self,
+        id: String,
+        name: String,
+    ) -> ApplicationResult<()> {
+        INFRASTRUCTURE
+            .rename_session_group(id, validated_group_name(&name)?)
+            .await
+            .map_err(|error| format!("重命名分组失败：{error:#}"))
+    }
+
+    pub(crate) async fn delete_session_group(
+        &self,
+        id: String,
+    ) -> ApplicationResult<Option<String>> {
+        INFRASTRUCTURE
+            .delete_session_group(id)
+            .await
+            .map_err(|error| format!("删除分组失败：{error:#}"))
+    }
+
     pub(crate) async fn move_session_to_group(
         &self,
         session_id: String,
         mut target: SessionGroupTarget,
     ) -> ApplicationResult<Option<String>> {
         if let SessionGroupTarget::New { name, .. } = &mut target {
-            *name = name.trim().to_owned();
-            if name.is_empty() {
-                return Err("请输入分组名称".to_owned());
-            }
+            *name = validated_group_name(name)?;
         }
         INFRASTRUCTURE
             .move_session_to_group(session_id, target)
             .await
             .map_err(|error| format!("移动会话失败: {error:#}"))
     }
+}
+
+fn validated_group_name(name: &str) -> ApplicationResult<String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("请输入分组名称".to_owned());
+    }
+    Ok(name.to_owned())
+}
+
+fn validate_network_choices(draft: &mut NewSession) -> ApplicationResult<()> {
+    let configs = DATA_CONTEXT.network_configs();
+    if let Some(id) = draft.proxy_config_id.as_deref() {
+        configs.proxy(id)?;
+        draft.proxy = None;
+    }
+    if let Some(id) = draft.ssh_tunnel_config_id.as_deref() {
+        configs.tunnel(id)?;
+        draft.ssh_reverse_tunnel = None;
+    }
+    Ok(())
+}
+
+fn resolve_network_configs(
+    profile: &mut SessionProfile,
+    configs: &NetworkConfigs,
+) -> ApplicationResult<()> {
+    if let Some(id) = profile.proxy_config_id.as_deref() {
+        profile.proxy = Some(configs.proxy(id)?.clone());
+    }
+    if let Some(id) = profile.ssh_tunnel_config_id.as_deref() {
+        profile.ssh_reverse_tunnel = Some(configs.tunnel(id)?.clone());
+    }
+    Ok(())
 }
 
 impl Application {
@@ -111,7 +207,9 @@ impl Application {
         };
         match profile.protocol {
             Protocol::Ssh => self.ssh.runtime_available(workspace_id),
-            Protocol::Sftp => self.sftp.runtime_available(workspace_id),
+            Protocol::Sftp | Protocol::Ftp | Protocol::Ftps => {
+                self.sftp.runtime_available(workspace_id)
+            }
             Protocol::Mysql | Protocol::Pgsql | Protocol::Redis => {
                 self.database.runtime_available(workspace_id)
             }

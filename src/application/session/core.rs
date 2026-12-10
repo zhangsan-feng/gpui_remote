@@ -10,6 +10,7 @@ use crate::{
         session::{Protocol, SessionProfile},
         terminal::TerminalStatus,
     },
+    event_bus::{EVENT_BUS, gui_event::GuiEvent},
     infrastructure::INFRASTRUCTURE,
 };
 use uuid::Uuid;
@@ -21,6 +22,7 @@ impl SessionApplication {
         Self {
             inner: Arc::new(SessionState {
                 profiles: RwLock::new(HashMap::new()),
+                tunnel_lifecycle: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -30,6 +32,7 @@ impl SessionApplication {
         workspace_id: String,
         profile: SessionProfile,
         is_ssh_tunnel: bool,
+        terminal_error: Option<String>,
     ) -> ApplicationResult<()> {
         let mut profiles = self
             .inner
@@ -55,12 +58,16 @@ impl SessionApplication {
             host: profile.host,
             protocol: profile.protocol,
             is_ssh_tunnel,
-            status: TerminalStatus::Connecting,
+            status: if terminal_error.is_some() {
+                TerminalStatus::Failed
+            } else {
+                TerminalStatus::Connecting
+            },
             terminal_revision: 0,
             sftp_revision: 0,
             database_revision: 0,
         };
-        if let Err(error) = DATA_CONTEXT.open_workspace(summary) {
+        if let Err(error) = DATA_CONTEXT.open_workspace(summary, terminal_error) {
             profiles.remove(&workspace_id);
             return Err(error);
         }
@@ -102,23 +109,53 @@ impl Application {
         &self,
         profile_id: String,
     ) -> ApplicationResult<SshTunnelWorkspaceSummary> {
-        let profile = self.sessions.find_profile(profile_id.clone()).await?;
+        let profile = self.sessions.find_connection_profile(profile_id).await?;
+        self.open_ssh_tunnel_for_profile(profile).await
+    }
+
+    pub(crate) async fn open_ssh_tunnel_workspace(
+        &self,
+        profile_id: String,
+    ) -> ApplicationResult<()> {
+        let mut profile = self.sessions.find_connection_profile(profile_id).await?;
+        if let Err(error) = self.open_ssh_tunnel_for_profile(profile.clone()).await {
+            log::warn!(
+                "打开 SSH 隧道会话失败: profile_id={}, error={error}",
+                profile.id
+            );
+            profile.protocol = Protocol::Ssh;
+            self.sessions
+                .register(Uuid::new_v4().to_string(), profile, true, Some(error))?;
+        }
+        Ok(())
+    }
+
+    async fn open_ssh_tunnel_for_profile(
+        &self,
+        profile: SessionProfile,
+    ) -> ApplicationResult<SshTunnelWorkspaceSummary> {
+        let _lifecycle = self.sessions.inner.tunnel_lifecycle.lock().await;
+        let profile_id = profile.id.clone();
         let remote_port = profile
             .ssh_reverse_tunnel
             .as_ref()
             .map(|tunnel| tunnel.remote_port)
             .ok_or_else(|| "请先在连接配置的 SSH 隧道页填写转发参数".to_owned())?;
 
-        self.ssh.open_reverse_tunnel(profile_id.clone()).await?;
-        let workspace_id = self
-            .open_session(
-                profile_id.clone(),
-                Protocol::Ssh,
-                profile.host.clone(),
-                profile.name.clone(),
-                true,
-            )
-            .await?;
+        self.ssh.open_reverse_tunnel(&profile).await?;
+        let workspace = self
+            .open_profile_workspace(profile.clone(), Protocol::Ssh, Some(remote_port))
+            .await;
+        let workspace_id = match workspace {
+            Ok(workspace_id) => {
+                EVENT_BUS.gui_event.broadcast(GuiEvent::UpdateSession);
+                workspace_id
+            }
+            Err(error) => {
+                self.close_unused_ssh_tunnel(&profile_id).await;
+                return Err(error);
+            }
+        };
 
         Ok(SshTunnelWorkspaceSummary {
             workspace_id,
@@ -129,15 +166,40 @@ impl Application {
         })
     }
 
+    pub(crate) async fn close_ssh_tunnel(&self, profile_id: String) -> ApplicationResult<()> {
+        let _lifecycle = self.sessions.inner.tunnel_lifecycle.lock().await;
+        self.ssh.close_reverse_tunnel(profile_id).await?;
+        EVENT_BUS.gui_event.broadcast(GuiEvent::UpdateSession);
+        Ok(())
+    }
+
+    async fn close_unused_ssh_tunnel(&self, profile_id: &str) {
+        let in_use = DATA_CONTEXT
+            .workspace_snapshot()
+            .workspaces
+            .iter()
+            .any(|workspace| {
+                workspace.is_ssh_tunnel
+                    && workspace.profile_id == profile_id
+                    && workspace.status != TerminalStatus::Failed
+            });
+        if !in_use {
+            INFRASTRUCTURE.close_ssh_reverse_tunnel(profile_id).await;
+            EVENT_BUS.gui_event.broadcast(GuiEvent::UpdateSession);
+        }
+    }
+
     pub async fn open_session(
         &self,
         profile_id: String,
         protocol: Protocol,
         ip: String,
         title: String,
-        send_tunnel_proxy_exports: bool,
     ) -> ApplicationResult<String> {
-        let profile = self.sessions.find_profile(profile_id.clone()).await?;
+        let profile = self
+            .sessions
+            .find_connection_profile(profile_id.clone())
+            .await?;
         if profile.host != ip || profile.name != title {
             return Err(format!(
                 "连接配置与 ip/title 不匹配: {profile_id}，请确认 ip 和 title"
@@ -149,60 +211,31 @@ impl Application {
                 profile.connection_protocol, protocol
             ));
         }
-        let tunnel_proxy_exports = if send_tunnel_proxy_exports {
-            if protocol != Protocol::Ssh {
-                return Err("SSH 隧道代理环境变量只能发送到 SSH 终端".to_owned());
-            }
-            if !INFRASTRUCTURE
-                .active_ssh_reverse_tunnel_ids()
-                .await
-                .contains(&profile.id)
-            {
-                return Err("SSH 隧道尚未启动，无法设置代理环境变量".to_owned());
-            }
-            let tunnel = profile
-                .ssh_reverse_tunnel
-                .as_ref()
-                .ok_or_else(|| "连接配置中没有 SSH 隧道参数".to_owned())?;
-            Some(tunnel.remote_port)
-        } else {
-            None
-        };
-        let mut profile = profile;
+        self.open_profile_workspace(profile, protocol, None).await
+    }
+
+    async fn open_profile_workspace(
+        &self,
+        mut profile: SessionProfile,
+        protocol: Protocol,
+        tunnel_proxy_exports: Option<u16>,
+    ) -> ApplicationResult<String> {
         profile.protocol = protocol;
         let workspace_id = Uuid::new_v4().to_string();
         if self.sessions.profile_for_workspace(&workspace_id).is_some() {
             return Err(format!("会话已打开: {workspace_id}"));
         }
 
-        let sftp_state = if protocol == Protocol::Sftp {
-            Some(
-                INFRASTRUCTURE
-                    .read_sftp_state(profile.id.clone())
-                    .await
-                    .map_err(|error| format!("读取 SFTP 会话状态失败: {error:#}"))?
-                    .unwrap_or_default(),
-            )
-        } else {
-            None
-        };
         self.sessions.register(
             workspace_id.clone(),
             profile.clone(),
-            send_tunnel_proxy_exports,
+            tunnel_proxy_exports.is_some(),
+            None,
         )?;
         let open_result = match protocol {
             Protocol::Ssh => self.ssh.open(workspace_id.clone(), profile).await,
-            Protocol::Sftp => {
-                let state = sftp_state.expect("SFTP state loaded before registration");
-                self.sftp
-                    .open(
-                        workspace_id.clone(),
-                        profile,
-                        state.remote_path,
-                        state.local_path,
-                    )
-                    .await
+            Protocol::Sftp | Protocol::Ftp | Protocol::Ftps => {
+                self.sftp.open(workspace_id.clone(), profile).await
             }
             Protocol::Mysql | Protocol::Pgsql | Protocol::Redis => {
                 self.database.open(workspace_id.clone(), profile).await
@@ -213,7 +246,7 @@ impl Application {
                 Protocol::Ssh => {
                     let _ = self.ssh.close(&workspace_id).await;
                 }
-                Protocol::Sftp => {
+                Protocol::Sftp | Protocol::Ftp | Protocol::Ftps => {
                     let _ = self.sftp.close(&workspace_id).await;
                 }
                 Protocol::Mysql | Protocol::Pgsql | Protocol::Redis => {
@@ -256,15 +289,30 @@ impl Application {
                 )),
             };
         }
-        if profile.protocol == Protocol::Sftp {
+        if profile.protocol.is_file_transfer() {
             // Revoke the published workspace before cleanup so pending SFTP IO
             // cannot make a closing workspace appear active again.
             self.sessions.close(workspace_id).await?;
             return self.sftp.close(workspace_id).await;
         }
+        if DATA_CONTEXT
+            .workspace_summary(workspace_id)
+            .is_some_and(|workspace| workspace.is_ssh_tunnel)
+        {
+            let _lifecycle = self.sessions.inner.tunnel_lifecycle.lock().await;
+            self.ssh.close_if_present(workspace_id);
+            self.sessions.close(workspace_id).await?;
+            self.close_unused_ssh_tunnel(&profile.id).await;
+            return Ok(());
+        }
         match profile.protocol {
             Protocol::Ssh => self.ssh.close(workspace_id).await?,
-            Protocol::Sftp | Protocol::Mysql | Protocol::Pgsql | Protocol::Redis => unreachable!(),
+            Protocol::Sftp
+            | Protocol::Ftp
+            | Protocol::Ftps
+            | Protocol::Mysql
+            | Protocol::Pgsql
+            | Protocol::Redis => unreachable!(),
         }
         self.sessions.close(workspace_id).await
     }

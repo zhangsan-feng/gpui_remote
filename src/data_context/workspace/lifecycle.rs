@@ -9,7 +9,11 @@ use super::super::state::{SftpWorkspaceData, TerminalWorkspaceData};
 use super::super::{DataContext, TerminalReadSnapshot, WorkspaceSummary};
 
 impl DataContext {
-    pub(crate) fn open_workspace(&self, profile: WorkspaceSummary) -> Result<(), String> {
+    pub(crate) fn open_workspace(
+        &self,
+        profile: WorkspaceSummary,
+        terminal_error: Option<String>,
+    ) -> Result<(), String> {
         let _commit = self
             .commit
             .lock()
@@ -41,8 +45,9 @@ impl DataContext {
                             snapshot: TerminalReadSnapshot {
                                 data: std::sync::Arc::new(TerminalData {
                                     frame: std::sync::Arc::new(TerminalFrame::default()),
-                                    status: TerminalStatus::Connecting,
-                                    message: Some("正在建立 SSH 连接…".into()),
+                                    status: profile.status.clone(),
+                                    message: terminal_error
+                                        .or_else(|| Some("正在建立 SSH 连接…".into())),
                                 }),
                                 mcp_snapshot_version: 0,
                                 gui_snapshot_version: 0,
@@ -52,7 +57,7 @@ impl DataContext {
                         },
                     );
             }
-            Protocol::Sftp => {
+            Protocol::Sftp | Protocol::Ftp | Protocol::Ftps => {
                 self.sftp
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())

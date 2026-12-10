@@ -13,7 +13,7 @@ use crate::domain::sftp::FileSignature;
 
 pub(crate) type LocalWatchSummary = crate::data_context::SftpWatchSummary;
 
-const WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(2);
+const WATCH_DEBOUNCE: std::time::Duration = std::time::Duration::from_secs(3);
 const STABILITY_CHECK_DELAY: std::time::Duration = std::time::Duration::from_millis(250);
 const STABILITY_CHECK_RETRIES: usize = 3;
 

@@ -10,7 +10,7 @@ mod terminal_render {
     use gpui_kit::*;
 
     use crate::{
-        domain::terminal::{TerminalColor, TerminalCursor, TerminalFrame, TerminalLine},
+        domain::terminal::{TerminalColor, TerminalCursor, TerminalFrame},
         gui::component::color::rgb_to_u32,
     };
 
@@ -113,7 +113,6 @@ mod terminal_render {
                 let text_bounds_writer = text_bounds.clone();
                 let select_bounds = text_bounds.clone();
                 let extend_bounds = text_bounds.clone();
-                let select_line = line.clone();
                 let extend_line = line.clone();
                 let select_view = terminal_view.clone();
                 let extend_view = terminal_view.clone();
@@ -128,26 +127,34 @@ mod terminal_render {
                     .line_height(line_height)
                     .whitespace_nowrap()
                     .on_mouse_down(MouseButton::Left, move |event, _, cx| {
-                        let point = terminal_point(
-                            index,
-                            &select_line,
-                            event.position,
-                            select_bounds.get(),
-                            cell_width,
-                        );
+                        let bounds = select_bounds.get();
+                        let select_word = event.click_count == 2;
+                        if select_word
+                            && event.position.x < bounds.origin.x + px(TERMINAL_TEXT_LEFT_PADDING)
+                        {
+                            return;
+                        }
+                        let point = TerminalPoint {
+                            row: index,
+                            column: terminal_column(event.position, bounds, cell_width),
+                        };
                         let _ = select_view.update(cx, |this, cx| {
-                            this.begin_text_selection(select_workspace_id.clone(), point, cx);
+                            this.begin_text_selection(
+                                select_workspace_id.clone(),
+                                point,
+                                select_word,
+                                cx,
+                            );
                         });
                     })
                     .on_mouse_move(move |event, _, cx| {
                         if event.dragging() {
-                            let point = terminal_point(
-                                index,
-                                &extend_line,
-                                event.position,
-                                extend_bounds.get(),
-                                cell_width,
-                            );
+                            let column =
+                                terminal_column(event.position, extend_bounds.get(), cell_width);
+                            let point = TerminalPoint {
+                                row: index,
+                                column: nearest_character_column(&extend_line, column),
+                            };
                             let _ = extend_view.update(cx, |this, cx| {
                                 this.extend_selection(&extend_workspace_id, point, cx);
                             });
@@ -303,20 +310,14 @@ mod terminal_render {
             )
     }
 
-    fn terminal_point(
-        row: usize,
-        line: &TerminalLine,
+    fn terminal_column(
         position: Point<Pixels>,
         bounds: Bounds<Pixels>,
         cell_width: Pixels,
-    ) -> TerminalPoint {
+    ) -> usize {
         let local_x =
             (f32::from(position.x - bounds.origin.x) - TERMINAL_TEXT_LEFT_PADDING).max(0.0);
-        let clicked_column = (local_x / f32::from(cell_width)).floor() as usize;
-        TerminalPoint {
-            row,
-            column: nearest_character_column(line, clicked_column),
-        }
+        (local_x / f32::from(cell_width)).floor() as usize
     }
 
     fn has_selection_contrast(foreground: Hsla, background: Hsla) -> bool {

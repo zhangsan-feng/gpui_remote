@@ -11,7 +11,7 @@ use crate::{
         RemoteDeleteItem, SftpCancellationCallback, SftpConnectFuture, SftpConnection, SftpEntry,
         SftpFuture, SftpProgressCallback, SftpTransferFuture,
     },
-    domain::session::SessionProfile,
+    domain::{session::SessionProfile, sftp::TransferIgnoreRules},
 };
 
 use crate::infrastructure::connection::ConnectionPort;
@@ -118,6 +118,7 @@ impl SftpConnection for RusshSftpConnection {
         &'a self,
         local_path: &'a Path,
         remote_path: &'a str,
+        ignore_rules: &'a TransferIgnoreRules,
         mut on_progress: SftpProgressCallback<'a>,
         is_cancelled: SftpCancellationCallback<'a>,
     ) -> SftpTransferFuture<'a> {
@@ -126,6 +127,7 @@ impl SftpConnection for RusshSftpConnection {
                 &self.sftp,
                 local_path,
                 remote_path,
+                ignore_rules,
                 move |transferred, total| on_progress(transferred, total),
                 move || is_cancelled(),
             )
@@ -138,6 +140,7 @@ impl SftpConnection for RusshSftpConnection {
         remote_path: &'a str,
         local_path: &'a Path,
         is_directory: bool,
+        ignore_rules: &'a TransferIgnoreRules,
         mut on_progress: SftpProgressCallback<'a>,
         is_cancelled: SftpCancellationCallback<'a>,
     ) -> SftpTransferFuture<'a> {
@@ -148,6 +151,7 @@ impl SftpConnection for RusshSftpConnection {
                 local_path,
                 0,
                 is_directory,
+                ignore_rules,
                 move |transferred, total| on_progress(transferred, total),
                 move || is_cancelled(),
             )
@@ -168,7 +172,7 @@ impl SftpConnection for RusshSftpConnection {
     }
 }
 
-pub(super) fn join_remote_path(directory: &str, file_name: &str) -> String {
+pub(in crate::infrastructure) fn join_remote_path(directory: &str, file_name: &str) -> String {
     if directory == "/" {
         format!("/{file_name}")
     } else {

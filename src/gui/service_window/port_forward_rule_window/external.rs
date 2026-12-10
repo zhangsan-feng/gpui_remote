@@ -18,14 +18,18 @@ pub(crate) fn open_rule_window(
     options.kind = WindowKind::Dialog;
     options.is_resizable = false;
     options.is_minimizable = false;
-    if let Err(error) = cx.open_window(options, move |window, cx| {
+    let opening = cx.open_window(options, move |window, cx| {
         window.on_window_should_close(cx, |window, _| {
             window.remove_window();
             false
         });
         let editor = cx.new(|cx| PortForwardRuleWindow::new(rule, parent, window, cx));
         cx.new(|cx| gpui_kit::component::Root::new(editor, window, cx))
-    }) {
-        log::error!("打开端口转发规则窗口失败: {error}");
-    }
+    });
+    cx.spawn(async move |_| {
+        if let Err(error) = opening.await {
+            log::error!("打开端口转发规则窗口失败: {error}");
+        }
+    })
+    .detach();
 }

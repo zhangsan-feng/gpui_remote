@@ -1,4 +1,5 @@
 use super::NetworkConfigEditor;
+use crate::domain::session::ProxyProtocol;
 use gpui_kit::component::{
     ActiveTheme, Disableable, IconName, Sizable,
     button::{Button, ButtonVariants},
@@ -61,7 +62,7 @@ impl NetworkConfigEditor {
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(if self.proxy {
-                        "统一管理 SOCKS 代理，在会话中选择使用。"
+                        "管理 SOCKS5 和 HTTP CONNECT 代理，在会话中选择使用。"
                     } else {
                         "统一管理反向转发参数，远端主机使用会话的连接地址。"
                     }),
@@ -83,6 +84,7 @@ impl NetworkConfigEditor {
                                 "新增配置"
                             },
                         ))
+                        .when(self.proxy, |view| view.child(self.proxy_protocol_field(cx)))
                         .child(self.field(
                             if self.proxy {
                                 "代理主机"
@@ -241,5 +243,28 @@ impl NetworkConfigEditor {
             .gap_3()
             .child(div().w(px(72.)).text_sm().child(label))
             .child(div().flex_1().child(Input::new(input).disabled(self.busy)))
+    }
+
+    fn proxy_protocol_field(&self, cx: &Context<Self>) -> Div {
+        h_flex()
+            .gap_3()
+            .child(div().w(px(72.)).text_sm().child("代理协议"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .children(
+                        [ProxyProtocol::Socks5, ProxyProtocol::Http].map(|protocol| {
+                            Button::new(protocol.storage_key())
+                                .small()
+                                .label(protocol.label())
+                                .when(self.proxy_protocol == protocol, |button| button.primary())
+                                .when(self.proxy_protocol != protocol, |button| button.outline())
+                                .disabled(self.busy)
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_proxy_protocol(protocol, window, cx);
+                                }))
+                        }),
+                    ),
+            )
     }
 }

@@ -2,13 +2,17 @@ use anyhow::Error;
 use gpui_kit::{AppContext, Context, Window};
 
 use crate::{
+    application::session::model::SessionSummary,
     domain::session::Protocol,
-    gui::{group_window, session_window::open_edit_session_window},
+    gui::{
+        group_window::{self, GroupEditKind},
+        session_window::open_edit_session_window,
+    },
 };
 
 use super::{
-    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteSession, EditSession, MoveToGroup,
-    OpenSshTunnel, SessionComponent,
+    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteGroup, DeleteSession, EditSession,
+    MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent,
 };
 
 impl SessionComponent {
@@ -27,7 +31,7 @@ impl SessionComponent {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_session_with_protocol(&action.0, Protocol::Sftp, cx);
+        self.open_sidebar_session(&action.0, Protocol::Sftp, cx);
     }
 
     pub(super) fn open_ssh_tunnel(
@@ -49,8 +53,24 @@ impl SessionComponent {
     }
 
     pub(super) fn create_active_session_by_id(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        self.open_sidebar_session(session_id, Protocol::Ssh, cx);
+    }
+
+    fn open_sidebar_session(
+        &mut self,
+        session_id: &str,
+        ssh_protocol: Protocol,
+        cx: &mut Context<Self>,
+    ) {
         match self.find_session_in_projection(session_id) {
-            Ok(session) => self.open_workspace(session, Protocol::Ssh, cx),
+            Ok(session) => {
+                let protocol = if session.connection_protocol.is_ftp() {
+                    session.connection_protocol.default_workspace_protocol()
+                } else {
+                    ssh_protocol
+                };
+                self.open_workspace(session, protocol, cx);
+            }
             Err(error) => self.set_error(error, cx),
         }
     }
@@ -118,24 +138,82 @@ impl SessionComponent {
         cx: &mut Context<Self>,
     ) {
         match self.find_session_in_projection(&action.0) {
-            Ok(session) => {
-                let sidebar = cx.weak_entity();
-                let on_moved =
-                    move |cx: &mut gpui_kit::App, parent: Option<&str>, group_id: Option<&str>| {
-                        let _ = sidebar.update(cx, |sidebar, cx| {
-                            sidebar.reveal_group(parent);
-                            sidebar.reveal_group(group_id);
-                            sidebar.refresh_sessions(cx);
-                        });
-                    };
-                if let Err(error) =
-                    group_window::open(session, self.groups.clone(), on_moved, window, cx)
-                {
-                    self.set_error(error, cx);
-                }
-            }
+            Ok(session) => self.open_group_window(Some(session), window, cx),
             Err(error) => self.set_error(error, cx),
         }
+    }
+
+    pub(super) fn rename_group(
+        &mut self,
+        action: &RenameGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_group_edit(&action.0, GroupEditKind::Rename, window, cx);
+    }
+
+    pub(super) fn delete_group(
+        &mut self,
+        action: &DeleteGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_group_edit(&action.0, GroupEditKind::Delete, window, cx);
+    }
+
+    fn open_group_edit(
+        &mut self,
+        id: &str,
+        kind: GroupEditKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.groups.iter().find(|group| group.id == id).cloned() else {
+            self.set_error(Error::msg("分组已不存在"), cx);
+            return;
+        };
+        let sidebar = cx.weak_entity();
+        let id = group.id.clone();
+        let on_changed = move |cx: &mut gpui_kit::App, parent: Option<&str>| {
+            let _ = sidebar.update(cx, |sidebar, cx| {
+                if matches!(kind, GroupEditKind::Delete) {
+                    sidebar.collapsed_groups.remove(&id);
+                    sidebar.reveal_group(parent);
+                }
+                sidebar.refresh_sessions(cx);
+            });
+        };
+        let opening = group_window::open_edit(group, kind, on_changed, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = opening.await {
+                let _ = this.update(cx, |this, cx| this.set_error(error, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub(super) fn open_group_window(
+        &mut self,
+        session: Option<SessionSummary>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sidebar = cx.weak_entity();
+        let on_changed =
+            move |cx: &mut gpui_kit::App, parent: Option<&str>, group_id: Option<&str>| {
+                let _ = sidebar.update(cx, |sidebar, cx| {
+                    sidebar.reveal_group(parent);
+                    sidebar.reveal_group(group_id);
+                    sidebar.refresh_sessions(cx);
+                });
+            };
+        let opening = group_window::open(session, self.groups.clone(), on_changed, window, cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = opening.await {
+                let _ = this.update(cx, |this, cx| this.set_error(error, cx));
+            }
+        })
+        .detach();
     }
 
     pub(super) fn set_error(&mut self, error: Error, cx: &mut Context<Self>) {
@@ -156,33 +234,24 @@ impl SessionComponent {
     }
 
     fn set_ssh_tunnel_state(&mut self, session_id: &str, open: bool, cx: &mut Context<Self>) {
-        let session = match self.find_session_in_projection(session_id) {
-            Ok(session) => session,
-            Err(error) => {
-                self.set_error(error, cx);
-                return;
-            }
-        };
+        if let Err(error) = self.find_session_in_projection(session_id) {
+            self.set_error(error, cx);
+            return;
+        }
         let application = crate::application::APPLICATION.clone();
         let session_id = session_id.to_owned();
         cx.spawn(async move |this, cx| {
             let result = crate::application::run_application(async move {
                 if open {
-                    application.ssh.open_reverse_tunnel(session_id).await
+                    application.open_ssh_tunnel_workspace(session_id).await
                 } else {
-                    application.ssh.close_reverse_tunnel(session_id).await
+                    application.close_ssh_tunnel(session_id).await
                 }
             })
             .await;
-            let _ = this.update(cx, |this, cx| match result {
-                Ok(()) => {
-                    this.refresh_sessions(cx);
-                    if open {
-                        this.open_workspace_with_tunnel_proxy(session, Protocol::Ssh, true, cx);
-                    }
-                }
-                Err(error) => this.set_error(Error::msg(error), cx),
-            });
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| this.set_error(Error::msg(error), cx));
+            }
         })
         .detach();
     }

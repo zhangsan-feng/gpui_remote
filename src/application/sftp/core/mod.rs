@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use tokio::sync::oneshot;
 
-use super::BrowseDirectory;
+use crate::data_context::SftpDirectorySummary;
 
 pub(crate) use crate::application::ports::RemoteDeleteItem;
 pub(crate) use crate::data_context::{LocalSnapshot, SftpModel, TransferRecord, TransferRequest};
@@ -20,7 +20,7 @@ enum SftpCommand {
     },
     BrowseRemoteDirectory {
         path: String,
-        complete: oneshot::Sender<Result<BrowseDirectory, String>>,
+        complete: oneshot::Sender<Result<SftpDirectorySummary, String>>,
     },
     Upload {
         transfer_id: u64,

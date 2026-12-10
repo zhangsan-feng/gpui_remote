@@ -10,11 +10,14 @@ use uuid::Uuid;
 
 use crate::{
     domain::session::{
-        ConnectionProtocol, NewSession, Protocol, ProxyConfig, SessionGroup, SessionGroupTarget,
+        ConnectionProtocol, NewSession, ProxyConfig, SessionGroup, SessionGroupTarget,
         SessionProfile, SftpSessionState, SshReverseTunnelConfig,
     },
-    infrastructure::storage::derive::sqlite_drive::SqliteDrive,
+    domain::sftp::{TransferIgnorePaths, TransferIgnoreRules},
+    infrastructure::{security, storage::derive::sqlite_drive::SqliteDrive},
 };
+
+const SIDEBAR_ORDER: &str = "sidebar_position ASC, created_at DESC, rowid ASC";
 
 #[derive(Clone)]
 pub struct SessionStorageRepository {
@@ -24,9 +27,13 @@ pub struct SessionStorageRepository {
 impl SessionStorageRepository {
     pub fn new() -> Result<Self> {
         let drive = SqliteDrive::new()?;
-        Ok(Self {
+        let repo = Self {
             drive: Arc::new(Mutex::new(drive)),
-        })
+        };
+        if let Err(error) = repo.migrate_plaintext_credentials() {
+            log::warn!("启动时迁移明文凭据失败: {error:#}");
+        }
+        Ok(repo)
     }
 
     pub(super) fn lock_drive(&self) -> MutexGuard<'_, SqliteDrive> {
@@ -42,7 +49,7 @@ impl SessionStorageRepository {
     pub(crate) fn session_sidebar(&self) -> Result<(Vec<SessionProfile>, Vec<SessionGroup>)> {
         let mut drive = self.lock_drive();
         let transaction = drive.connection.transaction()?;
-        let sessions = read_sessions(&transaction)?;
+        let sessions = read_sessions_ordered(&transaction, SIDEBAR_ORDER)?;
         let groups = {
             let mut statement = transaction.prepare(
                 "SELECT id, name, parent_id FROM session_groups ORDER BY name COLLATE NOCASE, id",
@@ -61,6 +68,80 @@ impl SessionStorageRepository {
         Ok((sessions, groups))
     }
 
+    pub(crate) fn create_session_group(
+        &self,
+        parent_id: Option<&str>,
+        name: &str,
+    ) -> Result<String> {
+        let mut drive = self.lock_drive();
+        let transaction = drive
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let id = insert_session_group(&transaction, parent_id, name)?;
+        transaction.commit()?;
+        Ok(id)
+    }
+
+    pub(crate) fn rename_session_group(&self, id: &str, name: &str) -> Result<()> {
+        let mut drive = self.lock_drive();
+        let transaction = drive
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let parent_id = session_group_parent(&transaction, id)?;
+        ensure_group_name_available(&transaction, parent_id.as_deref(), name, Some(id))?;
+        let now = Utc::now().to_rfc3339();
+        transaction.execute(
+            "UPDATE session_groups SET name = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, name, now],
+        )?;
+        transaction.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn delete_session_group(&self, id: &str) -> Result<Option<String>> {
+        let mut drive = self.lock_drive();
+        let transaction = drive
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let parent_id = session_group_parent(&transaction, id)?;
+        let conflict: Option<String> = transaction
+            .query_row(
+                "SELECT child.name FROM session_groups AS child
+             JOIN session_groups AS sibling ON child.name = sibling.name COLLATE NOCASE
+             WHERE child.parent_id = ?1 AND sibling.parent_id IS ?2 AND sibling.id != ?1
+             LIMIT 1",
+                params![id, parent_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(name) = conflict {
+            anyhow::bail!("上一级已有同名分组「{name}」，请先重命名子分组");
+        }
+
+        transaction.execute(
+            &format!(
+                "WITH positions AS MATERIALIZED (
+                 SELECT id, ROW_NUMBER() OVER (ORDER BY {SIDEBAR_ORDER}) + (
+                     SELECT COALESCE(MAX(sidebar_position), -1) FROM sessions WHERE group_id IS ?2
+                 ) AS position
+                 FROM sessions WHERE group_id = ?1
+             )
+             UPDATE sessions SET group_id = ?2, sidebar_position = positions.position
+             FROM positions WHERE sessions.id = positions.id"
+            ),
+            params![id, parent_id],
+        )?;
+        // Free the deleted group's name before promoting its children.
+        transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
+        transaction.execute("DELETE FROM session_groups WHERE id = ?1", [id])?;
+        transaction.execute(
+            "UPDATE session_groups SET parent_id = ?2 WHERE parent_id = ?1",
+            params![id, parent_id],
+        )?;
+        transaction.commit()?;
+        Ok(parent_id)
+    }
+
     pub(crate) fn move_session_to_group(
         &self,
         session_id: &str,
@@ -70,42 +151,77 @@ impl SessionStorageRepository {
         let transaction = drive
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let parent_or_target = match &target {
-            SessionGroupTarget::Existing(id) => id,
-            SessionGroupTarget::New { parent_id, .. } => parent_id,
-        };
-        if let Some(id) = parent_or_target {
-            let exists: bool = transaction.query_row(
-                "SELECT EXISTS(SELECT 1 FROM session_groups WHERE id = ?1)",
-                [id],
-                |row| row.get(0),
-            )?;
-            anyhow::ensure!(exists, "目标分组已不存在");
-        }
         let group_id = match target {
-            SessionGroupTarget::Existing(id) => id,
-            SessionGroupTarget::New { parent_id, name } => {
-                let duplicated: bool = transaction.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM session_groups WHERE parent_id IS ?1 AND name = ?2 COLLATE NOCASE)",
-                    params![parent_id, name],
-                    |row| row.get(0),
-                )?;
-                anyhow::ensure!(!duplicated, "该层级已有同名分组");
-                let id = Uuid::new_v4().to_string();
-                transaction.execute(
-                    "INSERT INTO session_groups (id, name, parent_id) VALUES (?1, ?2, ?3)",
-                    params![id, name, parent_id],
-                )?;
-                Some(id)
+            SessionGroupTarget::Existing(id) => {
+                if let Some(id) = id.as_deref() {
+                    require_session_group(&transaction, id)?;
+                }
+                id
             }
+            SessionGroupTarget::New { parent_id, name } => Some(insert_session_group(
+                &transaction,
+                parent_id.as_deref(),
+                &name,
+            )?),
         };
+        let now = Utc::now().to_rfc3339();
         let affected = transaction.execute(
-            "UPDATE sessions SET group_id = ?2 WHERE id = ?1",
-            params![session_id, group_id],
+            "UPDATE sessions
+             SET group_id = ?2,
+                 updated_at = ?3,
+                 sidebar_position = CASE WHEN group_id IS ?2 THEN sidebar_position ELSE (
+                     SELECT COALESCE(MAX(sidebar_position), -1) + 1 FROM sessions WHERE group_id IS ?2
+                 ) END
+             WHERE id = ?1",
+            params![session_id, group_id, now],
         )?;
         anyhow::ensure!(affected != 0, "连接配置已不存在");
         transaction.commit()?;
         Ok(group_id)
+    }
+
+    pub(crate) fn reorder_sidebar_session(
+        &self,
+        group_id: Option<&str>,
+        session_id: &str,
+        target_id: &str,
+        after: bool,
+    ) -> Result<()> {
+        let mut drive = self.lock_drive();
+        let transaction = drive
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut siblings = {
+            let mut statement = transaction.prepare(&format!(
+                "SELECT id FROM sessions WHERE group_id IS ?1 ORDER BY {SIDEBAR_ORDER}"
+            ))?;
+            statement
+                .query_map([group_id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let source = siblings
+            .iter()
+            .position(|id| id == session_id)
+            .context("拖拽会话已不存在或已移到其他分组")?;
+        let session = siblings.remove(source);
+        let target = siblings
+            .iter()
+            .position(|id| id == target_id)
+            .context("目标会话已不存在或已移到其他分组")?;
+        siblings.insert(target + usize::from(after), session);
+        {
+            let mut statement = transaction.prepare(
+                "UPDATE sessions SET sidebar_position = ?2 WHERE id = ?1 AND sidebar_position != ?2",
+            )?;
+            for (position, id) in (0_i64..).zip(siblings) {
+                statement.execute(params![id, position])?;
+            }
+        }
+        transaction.commit()?;
+        log::debug!(
+            "Sidebar session order saved: session_id={session_id}, target_id={target_id}, after={after}"
+        );
+        Ok(())
     }
 
     pub fn find_session(&self, id: &str) -> Result<Option<SessionProfile>> {
@@ -116,31 +232,44 @@ impl SessionStorageRepository {
                 "SELECT id, protocol, name, host, port, username, password,
                         private_key_path, proxy_host, proxy_port, proxy_username,
                         proxy_password, created_at, ssh_tunnel_remote_port,
-                        ssh_tunnel_forward_address, ssh_tunnel_forward_port, group_id
+                        ssh_tunnel_forward_address, ssh_tunnel_forward_port, group_id, proxy_protocol,
+                        proxy_config_id, ssh_tunnel_config_id
                  FROM sessions WHERE id = ?1",
                 [id],
-                map_session,
+                |row| map_session(row, true),
             )
             .optional()
             .context("find top_session in SQLite")
     }
 
     pub fn insert_session(&self, draft: NewSession) -> Result<SessionProfile> {
+        let vault = security::vault().map_err(anyhow::Error::msg)?;
         let profile = SessionProfile {
             id: Uuid::new_v4().to_string(),
             group_id: None,
             connection_protocol: draft.connection_protocol,
-            protocol: Protocol::Ssh,
+            protocol: draft.connection_protocol.default_workspace_protocol(),
             name: draft.name.trim().to_owned(),
             host: draft.host.trim().to_owned(),
             port: draft.port,
             username: draft.username.trim().to_owned(),
             password: draft.password,
             private_key_path: normalize_private_key_path(draft.private_key_path),
+            proxy_config_id: draft.proxy_config_id,
+            ssh_tunnel_config_id: draft.ssh_tunnel_config_id,
             proxy: draft.proxy,
             ssh_reverse_tunnel: draft.ssh_reverse_tunnel,
             created_at: Utc::now().to_rfc3339(),
         };
+        let encrypted_password = vault
+            .encrypt_secret(&profile.password)
+            .map_err(anyhow::Error::msg)?;
+        let encrypted_proxy_password = profile
+            .proxy
+            .as_ref()
+            .map(|value| vault.encrypt_secret(&value.password))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
         let proxy = profile.proxy.as_ref();
         let tunnel = profile.ssh_reverse_tunnel.as_ref();
         let drive = self.lock_drive();
@@ -148,9 +277,10 @@ impl SessionStorageRepository {
             "INSERT INTO sessions (
                 id, protocol, name, host, port, username, password,
                 private_key_path, proxy_host, proxy_port, proxy_username,
-                proxy_password, created_at, ssh_tunnel_remote_port,
-                ssh_tunnel_forward_address, ssh_tunnel_forward_port
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                proxy_password, created_at, updated_at, ssh_tunnel_remote_port,
+                ssh_tunnel_forward_address, ssh_tunnel_forward_port, proxy_protocol,
+                proxy_config_id, ssh_tunnel_config_id
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
             params![
                 profile.id,
                 profile.connection_protocol.storage_key(),
@@ -158,22 +288,27 @@ impl SessionStorageRepository {
                 profile.host,
                 profile.port,
                 profile.username,
-                profile.password,
+                encrypted_password,
                 profile.private_key_path,
                 proxy.map(|value| value.host.as_str()),
                 proxy.map(|value| value.port),
                 proxy.map(|value| value.username.as_str()),
-                proxy.map(|value| value.password.as_str()),
+                encrypted_proxy_password.as_deref(),
+                profile.created_at,
                 profile.created_at,
                 tunnel.map(|value| value.remote_port),
                 tunnel.map(|value| value.forward_address.as_str()),
                 tunnel.map(|value| value.forward_port),
+                proxy.map_or("socks5", |value| value.protocol.storage_key()),
+                profile.proxy_config_id,
+                profile.ssh_tunnel_config_id,
             ],
         )?;
         Ok(profile)
     }
 
     pub fn update_session(&self, id: &str, draft: NewSession) -> Result<SessionProfile> {
+        let vault = security::vault().map_err(anyhow::Error::msg)?;
         let drive = self.lock_drive();
         let (created_at, group_id) = drive
             .connection
@@ -187,26 +322,40 @@ impl SessionStorageRepository {
             id: id.to_owned(),
             group_id,
             connection_protocol: draft.connection_protocol,
-            protocol: Protocol::Ssh,
+            protocol: draft.connection_protocol.default_workspace_protocol(),
             name: draft.name.trim().to_owned(),
             host: draft.host.trim().to_owned(),
             port: draft.port,
             username: draft.username.trim().to_owned(),
             password: draft.password,
             private_key_path: normalize_private_key_path(draft.private_key_path),
+            proxy_config_id: draft.proxy_config_id,
+            ssh_tunnel_config_id: draft.ssh_tunnel_config_id,
             proxy: draft.proxy,
             ssh_reverse_tunnel: draft.ssh_reverse_tunnel,
             created_at,
         };
+        let encrypted_password = vault
+            .encrypt_secret(&profile.password)
+            .map_err(anyhow::Error::msg)?;
+        let encrypted_proxy_password = profile
+            .proxy
+            .as_ref()
+            .map(|value| vault.encrypt_secret(&value.password))
+            .transpose()
+            .map_err(anyhow::Error::msg)?;
         let proxy = profile.proxy.as_ref();
         let tunnel = profile.ssh_reverse_tunnel.as_ref();
+        let updated_at = Utc::now().to_rfc3339();
         drive.connection.execute(
             "UPDATE sessions SET
                 protocol = ?2, name = ?3, host = ?4, port = ?5,
                 username = ?6, password = ?7, private_key_path = ?8,
                 proxy_host = ?9, proxy_port = ?10, proxy_username = ?11,
                 proxy_password = ?12, ssh_tunnel_remote_port = ?13,
-                ssh_tunnel_forward_address = ?14, ssh_tunnel_forward_port = ?15
+                ssh_tunnel_forward_address = ?14, ssh_tunnel_forward_port = ?15,
+                proxy_protocol = ?16, proxy_config_id = ?17, ssh_tunnel_config_id = ?18,
+                updated_at = ?19
              WHERE id = ?1",
             params![
                 profile.id,
@@ -215,15 +364,19 @@ impl SessionStorageRepository {
                 profile.host,
                 profile.port,
                 profile.username,
-                profile.password,
+                encrypted_password,
                 profile.private_key_path,
                 proxy.map(|value| value.host.as_str()),
                 proxy.map(|value| value.port),
                 proxy.map(|value| value.username.as_str()),
-                proxy.map(|value| value.password.as_str()),
+                encrypted_proxy_password.as_deref(),
                 tunnel.map(|value| value.remote_port),
                 tunnel.map(|value| value.forward_address.as_str()),
                 tunnel.map(|value| value.forward_port),
+                proxy.map_or("socks5", |value| value.protocol.storage_key()),
+                profile.proxy_config_id,
+                profile.ssh_tunnel_config_id,
+                updated_at,
             ],
         )?;
         Ok(profile)
@@ -243,7 +396,7 @@ impl SessionStorageRepository {
 
     pub fn read_sftp_state(&self, id: &str) -> Result<Option<SftpSessionState>> {
         let drive = self.lock_drive();
-        drive
+        let mut state = drive
             .connection
             .query_row(
                 "SELECT sftp_local_path, sftp_remote_path FROM sessions WHERE id = ?1",
@@ -259,11 +412,57 @@ impl SessionStorageRepository {
                     Ok(SftpSessionState {
                         local_path,
                         remote_path,
+                        ..SftpSessionState::default()
                     })
                 },
             )
             .optional()
-            .context("read SFTP session state from SQLite")
+            .context("read SFTP session state from SQLite")?;
+        if let Some(state) = &mut state {
+            state.ignore_rules = read_transfer_ignores(&drive.connection, id)?;
+        }
+        Ok(state)
+    }
+
+    pub(crate) fn update_transfer_ignores(
+        &self,
+        id: &str,
+        paths: TransferIgnorePaths,
+        ignored: bool,
+    ) -> Result<TransferIgnoreRules> {
+        let (is_upload, paths) = match paths {
+            TransferIgnorePaths::Upload(paths) => (
+                true,
+                paths
+                    .into_iter()
+                    .map(|path| {
+                        path.into_os_string()
+                            .into_string()
+                            .map_err(|_| anyhow::anyhow!("本地忽略路径不是有效 UTF-8"))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
+            ),
+            TransferIgnorePaths::Download(paths) => (false, paths),
+        };
+        let mut drive = self.lock_drive();
+        let transaction = drive
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let statement = if ignored {
+            "INSERT INTO session_transfer_ignores (session_id, is_upload, path) VALUES (?1, ?2, ?3)
+             ON CONFLICT(session_id, is_upload, path) DO NOTHING"
+        } else {
+            "DELETE FROM session_transfer_ignores WHERE session_id = ?1 AND is_upload = ?2 AND path = ?3"
+        };
+        {
+            let mut statement = transaction.prepare(statement)?;
+            for path in paths {
+                statement.execute(params![id, is_upload, path])?;
+            }
+        }
+        let rules = read_transfer_ignores(&transaction, id)?;
+        transaction.commit()?;
+        Ok(rules)
     }
 
     pub fn update_sftp_local_path(&self, id: &str, path: &Path) -> Result<()> {
@@ -291,20 +490,118 @@ impl SessionStorageRepository {
     }
 }
 
-fn read_sessions(connection: &Connection) -> Result<Vec<SessionProfile>> {
-    let mut statement = connection.prepare(
+fn read_transfer_ignores(connection: &Connection, id: &str) -> Result<TransferIgnoreRules> {
+    let mut statement = connection
+        .prepare("SELECT is_upload, path FROM session_transfer_ignores WHERE session_id = ?1")?;
+    let mut rows = statement.query([id])?;
+    let mut rules = TransferIgnoreRules::default();
+    while let Some(row) = rows.next()? {
+        let path = row.get::<_, String>(1)?;
+        if row.get(0)? {
+            rules.uploads.insert(PathBuf::from(path));
+        } else {
+            rules.downloads.insert(path);
+        }
+    }
+    Ok(rules)
+}
+
+fn require_session_group(connection: &Connection, id: &str) -> Result<()> {
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_groups WHERE id = ?1)",
+        [id],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(exists, "目标分组已不存在");
+    Ok(())
+}
+
+fn session_group_parent(connection: &Connection, id: &str) -> Result<Option<String>> {
+    connection
+        .query_row(
+            "SELECT parent_id FROM session_groups WHERE id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .context("分组已不存在")
+}
+
+fn insert_session_group(
+    connection: &Connection,
+    parent_id: Option<&str>,
+    name: &str,
+) -> Result<String> {
+    if let Some(parent_id) = parent_id {
+        require_session_group(connection, parent_id)?;
+    }
+    ensure_group_name_available(connection, parent_id, name, None)?;
+    let id = Uuid::new_v4().to_string();
+    let now = Utc::now().to_rfc3339();
+    connection.execute(
+        "INSERT INTO session_groups (id, name, parent_id, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        params![id, name, parent_id, now],
+    )?;
+    Ok(id)
+}
+
+fn ensure_group_name_available(
+    connection: &Connection,
+    parent_id: Option<&str>,
+    name: &str,
+    group_id: Option<&str>,
+) -> Result<()> {
+    let duplicated: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_groups
+         WHERE parent_id IS ?1 AND name = ?2 COLLATE NOCASE AND id IS NOT ?3)",
+        params![parent_id, name, group_id],
+        |row| row.get(0),
+    )?;
+    anyhow::ensure!(!duplicated, "该层级已有同名分组");
+    Ok(())
+}
+
+pub(super) fn read_sessions(connection: &Connection) -> Result<Vec<SessionProfile>> {
+    read_sessions_ordered(connection, "created_at DESC")
+}
+
+fn read_sessions_ordered(connection: &Connection, order: &str) -> Result<Vec<SessionProfile>> {
+    let mut statement = connection.prepare(&format!(
         "SELECT id, protocol, name, host, port, username, password,
                 private_key_path, proxy_host, proxy_port, proxy_username,
                 proxy_password, created_at, ssh_tunnel_remote_port,
-                ssh_tunnel_forward_address, ssh_tunnel_forward_port, group_id
-         FROM sessions ORDER BY created_at DESC",
-    )?;
-    let rows = statement.query_map([], map_session)?;
+                ssh_tunnel_forward_address, ssh_tunnel_forward_port, group_id, proxy_protocol,
+                proxy_config_id, ssh_tunnel_config_id
+         FROM sessions ORDER BY {order}"
+    ))?;
+    let rows = statement.query_map([], |row| map_session(row, false))?;
     rows.collect::<rusqlite::Result<Vec<_>>>()
         .context("read sessions from SQLite")
 }
 
-fn map_session(row: &Row<'_>) -> rusqlite::Result<SessionProfile> {
+fn decrypt_column(column: usize, stored: &str, strict: bool) -> rusqlite::Result<String> {
+    let vault = security::vault().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            Type::Text,
+            std::io::Error::other(error).into(),
+        )
+    })?;
+    let result = if strict {
+        vault.decrypt_secret(stored)
+    } else {
+        vault.decrypt_secret_or_empty_if_locked(stored)
+    };
+    result.map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(
+            column,
+            Type::Text,
+            std::io::Error::new(std::io::ErrorKind::PermissionDenied, error).into(),
+        )
+    })
+}
+
+fn map_session(row: &Row<'_>, strict_decrypt: bool) -> rusqlite::Result<SessionProfile> {
     let connection_protocol = row
         .get::<_, String>(1)?
         .parse::<ConnectionProtocol>()
@@ -318,11 +615,19 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SessionProfile> {
     let private_key_path: Option<String> = row.get(7)?;
     let proxy_host: Option<String> = row.get(8)?;
     let proxy = if let Some(host) = proxy_host {
+        let raw_proxy_password = row.get::<_, Option<String>>(11)?.unwrap_or_default();
+        let proxy_password = decrypt_column(11, &raw_proxy_password, strict_decrypt)?;
         Some(ProxyConfig {
+            protocol: row
+                .get::<_, String>(17)?
+                .parse()
+                .map_err(|error: std::io::Error| {
+                    rusqlite::Error::FromSqlConversionFailure(17, Type::Text, error.into())
+                })?,
             host,
             port: row.get::<_, Option<u16>>(9)?.unwrap_or(1080),
             username: row.get::<_, Option<String>>(10)?.unwrap_or_default(),
-            password: row.get::<_, Option<String>>(11)?.unwrap_or_default(),
+            password: proxy_password,
         })
     } else {
         None
@@ -341,17 +646,21 @@ fn map_session(row: &Row<'_>) -> rusqlite::Result<SessionProfile> {
         }
         _ => None,
     };
+    let raw_password: String = row.get(6)?;
+    let password = decrypt_column(6, &raw_password, strict_decrypt)?;
     Ok(SessionProfile {
         id: row.get(0)?,
         group_id: row.get(16)?,
         connection_protocol,
-        protocol: Protocol::Ssh,
+        protocol: connection_protocol.default_workspace_protocol(),
         name: row.get(2)?,
         host: row.get(3)?,
         port: row.get(4)?,
         username: row.get(5)?,
-        password: row.get(6)?,
+        password,
         private_key_path,
+        proxy_config_id: row.get(18)?,
+        ssh_tunnel_config_id: row.get(19)?,
         proxy,
         ssh_reverse_tunnel,
         created_at: row.get(12)?,

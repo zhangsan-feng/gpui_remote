@@ -19,6 +19,7 @@ impl SftpApplication {
         if remote_path.is_empty() {
             return Err("SFTP 尚未进入远程目录".to_owned());
         }
+        let ignore_rules = runtime.model.ignore_rules();
         let mut ids = Vec::new();
         for path in local_paths.into_iter().map(PathBuf::from) {
             let Some(name) = path
@@ -33,6 +34,7 @@ impl SftpApplication {
                 id: transfer_id,
                 name,
                 direction: "上传".to_owned(),
+                ignore_rules: ignore_rules.clone(),
                 target: target.clone(),
                 request: TransferRequest::Upload {
                     workspace_id: workspace_id.to_owned(),
@@ -77,34 +79,67 @@ impl SftpApplication {
         workspace_id: &str,
         remote_paths: Vec<String>,
     ) -> Result<Vec<TransferRecord>, String> {
+        self.download_entries(workspace_id, remote_paths, false)
+            .await
+    }
+
+    pub(in crate::application::sftp) async fn download_entries(
+        &self,
+        workspace_id: &str,
+        remote_paths: Vec<String>,
+        allow_expanded: bool,
+    ) -> Result<Vec<TransferRecord>, String> {
         if remote_paths.is_empty() {
             return Err("至少需要一个远程路径".to_owned());
         }
         let runtime = self.runtime(workspace_id)?;
         let local_directory = self.local_directory_snapshot(workspace_id)?.path;
         let snapshot = runtime.model.snapshot();
+        let ignore_rules = runtime.model.ignore_rules();
         let mut ids = Vec::new();
         for remote_path in remote_paths {
-            let Some(entry) = snapshot
+            let visible_entry = snapshot
                 .entries
                 .iter()
                 .find(|entry| entry.path == remote_path)
-            else {
-                return Err(format!("当前远程目录不存在路径: {remote_path}"));
+                .map(|entry| (entry.name.clone(), entry.size, entry.is_directory));
+            let (name, size, is_directory) = match visible_entry {
+                Some(entry) => entry,
+                None if allow_expanded => {
+                    let (parent, _) = remote_path
+                        .rsplit_once('/')
+                        .ok_or_else(|| format!("无效的远程路径: {remote_path}"))?;
+                    let parent = if parent.is_empty() { "/" } else { parent };
+                    let entry = self
+                        .browse_remote_directory(workspace_id, parent.to_owned())
+                        .await?
+                        .entries
+                        .into_iter()
+                        .find(|entry| entry.path == remote_path)
+                        .ok_or_else(|| format!("远程文件或目录已不存在: {remote_path}"))?;
+                    (entry.name, entry.size, entry.is_directory)
+                }
+                None => return Err(format!("当前远程目录不存在路径: {remote_path}")),
             };
-            let local_path = local_directory.join(&entry.name);
+            if !matches!(std::path::Path::new(&name).components().next(), Some(std::path::Component::Normal(part)) if part == std::ffi::OsStr::new(&name))
+                || (cfg!(windows) && name.contains(':'))
+            {
+                return Err(format!("文件名无法保存到本地: {name}"));
+            }
+            let local_path = local_directory.join(&name);
             let transfer_id = runtime.model.next_transfer_id();
             runtime.model.add_transfer(TransferRecord {
                 id: transfer_id,
-                name: entry.name.clone(),
+                name: name.clone(),
                 direction: "下载".to_owned(),
+                ignore_rules: ignore_rules.clone(),
                 target: local_path.display().to_string(),
                 request: TransferRequest::Download {
                     workspace_id: workspace_id.to_owned(),
-                    remote_path: entry.path.clone(),
-                    file_name: entry.name.clone(),
-                    total_size: entry.size,
-                    is_directory: entry.is_directory,
+                    remote_path: remote_path.clone(),
+                    file_name: name,
+                    total_size: size,
+                    is_directory,
                 },
                 progress: 0.,
                 transferred_bytes: 0,
@@ -120,10 +155,10 @@ impl SftpApplication {
                 .commands
                 .send(SftpCommand::Download {
                     transfer_id,
-                    remote_path: entry.path.clone(),
+                    remote_path,
                     local_path,
-                    total_size: entry.size,
-                    is_directory: entry.is_directory,
+                    total_size: size,
+                    is_directory,
                     complete,
                 })
                 .is_err()
@@ -179,6 +214,7 @@ impl SftpApplication {
                     id: new_transfer_id,
                     name: transfer.name,
                     direction: "上传".to_owned(),
+                    ignore_rules: transfer.ignore_rules,
                     target: transfer.target.clone(),
                     request: TransferRequest::Upload {
                         workspace_id: workspace_id.to_owned(),
@@ -224,6 +260,7 @@ impl SftpApplication {
                     id: new_transfer_id,
                     name: transfer.name,
                     direction: "下载".to_owned(),
+                    ignore_rules: transfer.ignore_rules,
                     target: local_path.display().to_string(),
                     request: TransferRequest::Download {
                         workspace_id: workspace_id.to_owned(),
@@ -289,6 +326,7 @@ impl SftpApplication {
             id: transfer_id,
             name,
             direction: "上传".to_owned(),
+            ignore_rules: runtime.model.ignore_rules(),
             target: remote_path.clone(),
             request: TransferRequest::Upload {
                 workspace_id: workspace_id.to_owned(),

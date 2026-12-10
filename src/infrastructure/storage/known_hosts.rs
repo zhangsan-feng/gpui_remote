@@ -41,4 +41,43 @@ impl HostPubKey {
         .context("保存 known_hosts 失败")?;
         Ok(true)
     }
+
+    pub fn load_all(&self) -> Result<BTreeMap<String, String>> {
+        let path = crate::infrastructure::paths::get()
+            .data
+            .join("known_hosts.json");
+        if !path.exists() {
+            return Ok(BTreeMap::new());
+        }
+        serde_json::from_slice::<BTreeMap<String, String>>(
+            &fs::read(&path).context("读取 known_hosts 失败")?,
+        )
+        .context("解析 known_hosts 失败")
+    }
+
+    pub fn merge_all(&self, incoming: &BTreeMap<String, String>) -> Result<usize> {
+        let path = crate::infrastructure::paths::get()
+            .data
+            .join("known_hosts.json");
+        let mut known_hosts = self.load_all()?;
+        let mut added = 0usize;
+        for (endpoint, fingerprint) in incoming {
+            if !known_hosts.contains_key(endpoint) {
+                known_hosts.insert(endpoint.clone(), fingerprint.clone());
+                added += 1;
+            }
+        }
+        if added == 0 {
+            return Ok(0);
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).context("创建 known_hosts 目录失败")?;
+        }
+        fs::write(
+            &path,
+            serde_json::to_vec_pretty(&known_hosts).context("序列化 known_hosts 失败")?,
+        )
+        .context("保存 known_hosts 失败")?;
+        Ok(added)
+    }
 }

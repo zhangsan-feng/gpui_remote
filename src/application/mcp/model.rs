@@ -2,11 +2,13 @@ use serde::Serialize;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct McpSettings {
+    pub(crate) id: String,
     pub(crate) enabled: bool,
     pub(crate) token_enabled: bool,
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) token: String,
+    pub(crate) updated_at: String,
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -8,13 +8,13 @@ use super::SftpApplication;
 use crate::application::sftp::core::{
     LocalSnapshot, LocalWatchSummary, RemoteDeleteItem, SftpCommand, remote,
 };
-use crate::application::sftp::{BrowseDirectory, BrowseDirectoryEntry};
+use crate::data_context::{SftpDirectorySummary, SftpEntrySummary};
 
 impl SftpApplication {
     pub(in crate::application::sftp) async fn browse_local_directory(
         &self,
         path: PathBuf,
-    ) -> Result<BrowseDirectory, String> {
+    ) -> Result<SftpDirectorySummary, String> {
         let (resolved_path, entries) = INFRASTRUCTURE
             .scan_directory(path.clone())
             .await
@@ -24,20 +24,26 @@ impl SftpApplication {
         } else {
             &resolved_path
         };
-        let children = entries
+        let entries = entries
             .into_iter()
-            .filter(|entry| entry.is_directory)
-            .map(|entry| BrowseDirectoryEntry {
+            .map(|entry| SftpEntrySummary {
                 path: parent
                     .join(entry.path.file_name().unwrap_or(entry.name.as_ref()))
                     .to_string_lossy()
                     .into_owned(),
                 name: entry.name,
+                is_directory: entry.is_directory,
+                size: entry.size,
+                modified_at: entry
+                    .modified_at
+                    .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|time| time.as_secs()),
             })
             .collect();
-        Ok(BrowseDirectory {
+        Ok(SftpDirectorySummary {
             path: resolved_path.to_string_lossy().into_owned(),
-            children,
+            entries,
+            ..Default::default()
         })
     }
 
@@ -45,7 +51,7 @@ impl SftpApplication {
         &self,
         workspace_id: &str,
         path: String,
-    ) -> Result<BrowseDirectory, String> {
+    ) -> Result<SftpDirectorySummary, String> {
         let runtime = self.runtime(workspace_id)?;
         let (complete, result) = tokio::sync::oneshot::channel();
         runtime
@@ -221,7 +227,7 @@ impl SftpApplication {
         let runtime = self.runtime(workspace_id)?;
         let workspace = DATA_CONTEXT
             .workspace_summary(workspace_id)
-            .filter(|workspace| workspace.protocol == crate::domain::session::Protocol::Sftp)
+            .filter(|workspace| workspace.protocol.is_file_transfer())
             .ok_or_else(|| format!("SFTP 会话不存在: {workspace_id}"))?;
         let remote_directory = runtime.model.snapshot().path;
         if remote_directory.is_empty() {

@@ -18,7 +18,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use crate::data_context::{SftpTransferInfo, SftpWorkspaceSnapshot, is_transfer_cancellable};
+use crate::data_context::{
+    SftpEntrySummary, SftpTransferInfo, SftpWorkspaceSnapshot, is_transfer_cancellable,
+};
 
 impl SftpView {
     pub(super) fn render_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -30,8 +32,6 @@ impl SftpView {
                 .bg(crate::gui::main_window::content_area::ui::workspace_background(cx))
                 .into_any_element();
         };
-        sync_list_state(&self.local_list_state, self.local.entries.len());
-        sync_list_state(&self.remote_list_state, snapshot.remote.entries.len());
         let transfers = self.transfers.clone();
         sync_list_state(&self.transfer_list_state, transfers.len());
         self.browser(snapshot, transfers, cx).into_any_element()
@@ -63,6 +63,8 @@ impl SftpView {
             .on_action(cx.listener(Self::delete_remote_entry))
             .on_action(cx.listener(Self::upload_local_entry))
             .on_action(cx.listener(Self::download_remote_entry))
+            .on_action(cx.listener(Self::set_upload_ignored))
+            .on_action(cx.listener(Self::set_download_ignored))
             .on_action(cx.listener(Self::cancel_transfer))
             .on_action(cx.listener(Self::retry_transfer))
             .on_action(cx.listener(Self::watch_local_path))
@@ -129,6 +131,8 @@ impl SftpView {
             .h(px(32.))
             .flex_shrink_0()
             .px_3()
+            .pr(px(28.))
+            .gap_2()
             .border_b_1()
             .border_color(colors.border)
             .bg(cx.theme().group_box)
@@ -136,30 +140,109 @@ impl SftpView {
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(colors.muted_foreground)
             .child(div().flex_1().min_w_0().child("名称"))
-            .child(div().w(px(86.)).child("大小"))
-            .child(div().w(px(132.)).child("修改时间"))
+            .child(Self::size_column().child("大小"))
+            .child(Self::modified_column().child("修改时间"))
     }
 
-    pub(super) fn entry_name(name: String, is_directory: bool, cx: &App) -> impl IntoElement {
+    fn size_column() -> Div {
+        div().w(relative(0.18)).max_w(px(86.)).min_w_0().truncate()
+    }
+
+    fn modified_column() -> Div {
+        div().w(relative(0.25)).max_w(px(132.)).min_w_0().truncate()
+    }
+
+    fn entry_name(
+        entry: SftpEntrySummary,
+        depth: usize,
+        expanded: bool,
+        ignored: bool,
+        target: PathTarget,
+        view: WeakEntity<SftpView>,
+        cx: &App,
+    ) -> impl IntoElement {
         let colors = cx.theme();
+        let chevron = div()
+            .size(px(20.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        let chevron = if entry.is_directory {
+            let path = entry.path.clone();
+            chevron
+                .id("file-tree-toggle")
+                .cursor_pointer()
+                .hover(|style| style.bg(colors.list_hover))
+                .child(
+                    Icon::new(if expanded {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
+                    .small(),
+                )
+                .on_mouse_down(MouseButton::Left, move |event, _, cx| {
+                    cx.stop_propagation();
+                    if event.click_count == 1 {
+                        let _ = view.update(cx, |view, cx| {
+                            view.toggle_tree_branch(target, path.clone(), cx)
+                        });
+                    }
+                })
+                .on_mouse_up(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .into_any_element()
+        } else {
+            chevron.into_any_element()
+        };
         h_flex()
             .flex_1()
+            .h_full()
             .min_w_0()
-            .gap_2()
+            .overflow_hidden()
+            .gap_1()
+            .pl(px(depth.min(8) as f32 * 14.))
+            .child(chevron)
             .child(
-                Icon::new(if is_directory {
-                    IconName::FolderOpen
-                } else {
-                    IconName::File
+                Icon::new(match (entry.is_directory, expanded) {
+                    (true, true) => IconName::FolderOpen,
+                    (true, false) => IconName::Folder,
+                    _ => IconName::File,
                 })
                 .small()
-                .text_color(if is_directory {
+                .text_color(if entry.is_directory {
                     colors.primary
                 } else {
                     colors.muted_foreground
                 }),
             )
-            .child(div().min_w_0().text_sm().child(name).truncate())
+            .child(div().min_w_0().text_sm().child(entry.name).truncate())
+            .when(ignored, |row| {
+                row.child(
+                    div()
+                        .flex_shrink_0()
+                        .px_1()
+                        .text_xs()
+                        .text_color(colors.muted_foreground)
+                        .child("已忽略"),
+                )
+            })
+    }
+
+    fn tree_status(depth: usize, message: String, failed: bool, cx: &App) -> AnyElement {
+        let colors = cx.theme().colors;
+        h_flex()
+            .h(px(38.))
+            .min_w_0()
+            .pl(px(34. + depth.min(8) as f32 * 14.))
+            .text_xs()
+            .text_color(if failed {
+                colors.danger
+            } else {
+                colors.muted_foreground
+            })
+            .child(div().min_w_0().truncate().child(message))
+            .into_any_element()
     }
 
     fn transfer_panel(
@@ -425,5 +508,14 @@ impl SftpView {
 fn sync_list_state(state: &ListState, item_count: usize) {
     if state.item_count() != item_count {
         state.reset_with_uniform_height(item_count, px(38.));
+    }
+}
+
+fn sync_tree_list(state: &ListState, item_count: usize) {
+    let previous = state.item_count();
+    if previous < item_count {
+        state.splice(previous..previous, item_count - previous);
+    } else if previous > item_count {
+        state.splice(item_count..previous, 0);
     }
 }

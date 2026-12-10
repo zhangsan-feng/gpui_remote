@@ -37,13 +37,46 @@ pub(super) fn initialize(
             .terminal_font_size
             .clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE),
     });
+    let id = if uuid::Uuid::parse_str(settings.id.trim()).is_ok() {
+        settings.id
+    } else {
+        uuid::Uuid::new_v4().to_string()
+    };
     cx.set_global(CustomerUiThemeState {
+        id,
         theme: settings.theme,
         colors,
         visual,
         persist_settings,
         settings_changed,
     });
+}
+
+pub(super) fn reload_from_settings(cx: &mut App, settings: ThemeSettings) {
+    let colors = ColorOverrides {
+        accent: parse_color(&settings.colors.accent).unwrap_or_else(|| rgb(0xff3a83).into()),
+        font: parse_optional_color(settings.colors.font),
+        background: parse_optional_color(settings.colors.background),
+        hover: parse_optional_color(settings.colors.hover),
+        selected: parse_optional_color(settings.colors.selected),
+    };
+    let visual = VisualSettings {
+        wallpaper: settings.wallpaper.map(PathBuf::from),
+        wallpaper_opacity: settings.wallpaper_opacity.clamp(0., 1.),
+    };
+    cx.global_mut::<TerminalAppearance>().font_size = settings
+        .terminal_font_size
+        .clamp(MIN_TERMINAL_FONT_SIZE, MAX_TERMINAL_FONT_SIZE);
+    let state = cx.global_mut::<CustomerUiThemeState>();
+    if uuid::Uuid::parse_str(settings.id.trim()).is_ok() {
+        state.id = settings.id;
+    }
+    state.theme = settings.theme;
+    state.colors = colors;
+    state.visual = visual;
+    apply_theme(cx);
+    EVENT_BUS.gui_event.broadcast(GuiEvent::ThemeColorChanged);
+    cx.refresh_windows();
 }
 
 pub(super) fn preview(preset: AppTheme) -> ThemeColor {
@@ -214,6 +247,7 @@ pub(super) fn persist(cx: &App) {
     let settings = {
         let state = cx.global::<CustomerUiThemeState>();
         ThemeSettings {
+            id: state.id.clone(),
             theme: state.theme,
             colors: StoredColors {
                 accent: state.colors.accent.to_hex(),
@@ -229,6 +263,7 @@ pub(super) fn persist(cx: &App) {
                 .map(|path| path.to_string_lossy().into_owned()),
             wallpaper_opacity: state.visual.wallpaper_opacity,
             terminal_font_size: TerminalAppearance::font_size(cx),
+            updated_at: chrono::Utc::now().to_rfc3339(),
         }
     };
 

@@ -9,6 +9,10 @@ impl InfrastructureContext {
         workspace_id: &'a str,
         profile: &'a SessionProfile,
     ) -> SftpConnectFuture<'a> {
-        super::core::connect(self, workspace_id, profile)
+        if profile.connection_protocol.is_ftp() {
+            super::super::ftp::connect(profile)
+        } else {
+            super::core::connect(self, workspace_id, profile)
+        }
     }
 }

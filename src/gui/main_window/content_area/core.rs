@@ -33,14 +33,12 @@ impl Workspace {
                 protocol,
                 ip,
                 title,
-                send_tunnel_proxy_exports,
             } => {
                 let application = crate::application::APPLICATION.clone();
                 let profile_id = profile_id.clone();
                 let protocol = *protocol;
                 let ip = ip.clone();
                 let title = title.clone();
-                let send_tunnel_proxy_exports = *send_tunnel_proxy_exports;
                 log::debug!(
                     "GUI 打开会话事件收到: profile_id={profile_id}, protocol={protocol}, host={ip}, title={title}"
                 );
@@ -48,13 +46,7 @@ impl Workspace {
                     let request_profile_id = profile_id.clone();
                     match crate::application::run_application(async move {
                         application
-                            .open_session(
-                                request_profile_id,
-                                protocol,
-                                ip,
-                                title,
-                                send_tunnel_proxy_exports,
-                            )
+                            .open_session(request_profile_id, protocol, ip, title)
                             .await
                     }).await
                     {

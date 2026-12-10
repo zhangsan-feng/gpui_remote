@@ -49,6 +49,12 @@ impl AgentMcpController {
             .operation
             .lock()
             .map_err(|_| "MCP 配置更新状态不可用".to_owned())?;
+        if uuid::Uuid::parse_str(settings.id.trim()).is_err() {
+            settings.id = Uuid::new_v4().to_string();
+        }
+        if settings.updated_at.is_empty() {
+            settings.updated_at = chrono::Utc::now().to_rfc3339();
+        }
         self.apply_locked(&mut settings)
     }
 
@@ -161,6 +167,9 @@ pub(super) fn load_settings() -> McpSettings {
         }
     }
 
+    if uuid::Uuid::parse_str(settings.id.trim()).is_err() {
+        settings.id = Uuid::new_v4().to_string();
+    }
     settings.host = super::DEFAULT_HOST.to_owned();
     if settings.port == 0 {
         settings.port = super::DEFAULT_PORT;

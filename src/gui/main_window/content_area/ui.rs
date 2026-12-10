@@ -33,7 +33,9 @@ impl Workspace {
                     .child(self.workspace.clone()),
             )
             .child(match self.active_protocol {
-                Some(Protocol::Sftp) => self.sftp.clone().into_any_element(),
+                Some(Protocol::Sftp | Protocol::Ftp | Protocol::Ftps) => {
+                    self.sftp.clone().into_any_element()
+                }
                 Some(Protocol::Mysql | Protocol::Pgsql | Protocol::Redis) => v_flex()
                     .size_full()
                     .items_center()

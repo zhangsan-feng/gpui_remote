@@ -36,7 +36,8 @@ impl SqliteDrive {
                 "CREATE TABLE IF NOT EXISTS session_groups (
                     id TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
-                    parent_id TEXT REFERENCES session_groups(id)
+                    parent_id TEXT REFERENCES session_groups(id),
+                    updated_at TEXT NOT NULL DEFAULT ''
                  );
                  CREATE UNIQUE INDEX IF NOT EXISTS session_groups_sibling_name_idx
                     ON session_groups(COALESCE(parent_id, ''), name COLLATE NOCASE);
@@ -53,16 +54,27 @@ impl SqliteDrive {
                     proxy_port INTEGER,
                     proxy_username TEXT,
                     proxy_password TEXT,
+                    proxy_protocol TEXT NOT NULL DEFAULT 'socks5',
+                    proxy_config_id TEXT,
+                    ssh_tunnel_config_id TEXT,
                     ssh_tunnel_remote_port INTEGER,
                     ssh_tunnel_forward_address TEXT,
                     ssh_tunnel_forward_port INTEGER,
                     sftp_local_path TEXT,
                     sftp_remote_path TEXT,
                     created_at TEXT NOT NULL,
-                    group_id TEXT REFERENCES session_groups(id) ON DELETE SET NULL
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    group_id TEXT REFERENCES session_groups(id) ON DELETE SET NULL,
+                    sidebar_position INTEGER NOT NULL DEFAULT 0
                  );
                  CREATE INDEX IF NOT EXISTS sessions_created_at_idx
-                    ON sessions(created_at DESC);",
+                    ON sessions(created_at DESC);
+                 CREATE TABLE IF NOT EXISTS session_transfer_ignores (
+                    session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+                    is_upload INTEGER NOT NULL CHECK (is_upload IN (0, 1)),
+                    path TEXT NOT NULL,
+                    PRIMARY KEY (session_id, is_upload, path)
+                 );",
             )
             .context("initialize SQLite tables")?;
 
@@ -77,6 +89,67 @@ impl SqliteDrive {
                 [],
             ).context("add session group column")?;
         }
+        let has_proxy_protocol: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = 'proxy_protocol')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_proxy_protocol {
+            transaction
+                .execute(
+                    "ALTER TABLE sessions ADD COLUMN proxy_protocol TEXT NOT NULL DEFAULT 'socks5'",
+                    [],
+                )
+                .context("add session proxy protocol column")?;
+        }
+        for (column, statement) in [
+            (
+                "proxy_config_id",
+                "ALTER TABLE sessions ADD COLUMN proxy_config_id TEXT",
+            ),
+            (
+                "ssh_tunnel_config_id",
+                "ALTER TABLE sessions ADD COLUMN ssh_tunnel_config_id TEXT",
+            ),
+            (
+                "sidebar_position",
+                "ALTER TABLE sessions ADD COLUMN sidebar_position INTEGER NOT NULL DEFAULT 0",
+            ),
+            (
+                "updated_at",
+                "ALTER TABLE sessions ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+            ),
+        ] {
+            let exists: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pragma_table_info('sessions') WHERE name = ?1)",
+                [column],
+                |row| row.get(0),
+            )?;
+            if !exists {
+                transaction
+                    .execute(statement, [])
+                    .with_context(|| format!("add session column {column}"))?;
+            }
+        }
+        let has_group_updated_at: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_groups') WHERE name = 'updated_at')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_group_updated_at {
+            transaction
+                .execute(
+                    "ALTER TABLE session_groups ADD COLUMN updated_at TEXT NOT NULL DEFAULT ''",
+                    [],
+                )
+                .context("add session_groups updated_at column")?;
+        }
+        transaction
+            .execute(
+                "UPDATE sessions SET updated_at = created_at WHERE updated_at = ''",
+                [],
+            )
+            .context("backfill sessions updated_at")?;
         transaction.commit()?;
 
         let _ = self.connection.execute(

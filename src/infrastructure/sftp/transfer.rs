@@ -1,20 +1,19 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
-use filetime::{FileTime, set_file_mtime};
-use russh_sftp::{client::SftpSession, protocol::FileAttributes};
+use russh_sftp::client::SftpSession;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::application::ports::SftpTransferOutcome;
+use crate::{application::ports::SftpTransferOutcome, domain::sftp::TransferIgnoreRules};
 
 use super::{
     core::join_remote_path,
-    sync::{FileSignature, SyncDecision, from_local, from_remote},
+    sync::{FileSignature, SyncDecision, from_remote, set_local_modified, set_remote_modified},
 };
 
 const TRANSFER_BUFFER_SIZE: usize = 64 * 1024;
 
-async fn copy_with_progress(
+pub(in crate::infrastructure) async fn copy_with_progress(
     source: &mut (impl AsyncRead + Unpin),
     target: &mut (impl AsyncWrite + Unpin),
     total_size: u64,
@@ -64,24 +63,24 @@ pub(super) async fn upload_path(
     sftp: &SftpSession,
     local_path: &Path,
     remote_path: &str,
+    ignore_rules: &TransferIgnoreRules,
     mut on_progress: impl FnMut(u64, u64),
     is_cancelled: impl Fn() -> bool,
 ) -> Result<TransferOutcome> {
     let local_root = local_path.to_owned();
     let remote_root = remote_path.to_owned();
-    let (entries, total_size) =
-        tokio::task::spawn_blocking(move || collect_local_entries(&local_root, &remote_root))
-            .await
-            .context("扫描本地上传目录任务失败")??;
+    let ignore_rules = ignore_rules.clone();
+    let (entries, total_size) = tokio::task::spawn_blocking(move || {
+        collect_local_entries(&local_root, &remote_root, &ignore_rules)
+    })
+    .await
+    .context("扫描本地上传目录任务失败")??;
     let is_directory = entries.first().is_some_and(|entry| entry.is_directory);
     let mut transferred = 0_u64;
     let mut outcome = TransferOutcome {
         is_directory,
         total_size,
-        transferred_files: 0,
-        skipped_files: 0,
-        unchanged_entries: 0,
-        transferred_bytes: 0,
+        ..Default::default()
     };
 
     for entry in entries {
@@ -117,6 +116,7 @@ pub(super) async fn upload_path(
             sftp.create_dir(&entry.remote_path)
                 .await
                 .with_context(|| format!("创建远程目录 {} 失败", entry.remote_path))?;
+            outcome.created_directories += 1;
             continue;
         }
 
@@ -150,8 +150,7 @@ pub(super) async fn upload_path(
                 );
             }
             if entry.signature.compare(&remote_signature) == SyncDecision::Unchanged {
-                outcome.skipped_files = outcome.skipped_files.saturating_add(1);
-                outcome.unchanged_entries = outcome.unchanged_entries.saturating_add(1);
+                outcome.skip_unchanged_file();
                 log::debug!(
                     "SFTP 上传跳过未修改文件: local={}, remote={}, size={}, modified_at={:?}",
                     entry.local_path.display(),
@@ -180,33 +179,20 @@ pub(super) async fn upload_path(
         )
         .await?;
         target
-            .flush()
+            .close()
             .await
-            .with_context(|| format!("刷新远程文件 {} 失败", entry.remote_path))?;
-        if let Some(seconds) = entry.signature.modified_at {
-            if let Ok(seconds) = u32::try_from(seconds) {
-                let mut attributes = FileAttributes::empty();
-                attributes.mtime = Some(seconds);
-                if let Err(error) = target.set_metadata(attributes).await {
-                    log::warn!(
-                        "SFTP 上传后写入远程 mtime 失败: remote={}, mtime={}, error={error:#}",
-                        entry.remote_path,
-                        seconds
-                    );
-                }
-            } else {
-                log::warn!(
-                    "SFTP 本地 mtime 超出远端支持范围: local={}, mtime={seconds}",
-                    entry.local_path.display()
-                );
-            }
+            .with_context(|| format!("关闭远程文件 {} 失败", entry.remote_path))?;
+        if let Some(seconds) = entry.signature.modified_at
+            && let Err(error) = set_remote_modified(sftp, &entry.remote_path, seconds).await
+        {
+            log::warn!(
+                "SFTP 上传后保留修改时间失败: remote={}, error={error:#}",
+                entry.remote_path
+            );
         }
         outcome.transferred_files = outcome.transferred_files.saturating_add(1);
-        outcome.transferred_bytes = outcome
-            .transferred_bytes
-            .saturating_add(entry.signature.size);
     }
-    on_progress(total_size, total_size);
+    outcome.transferred_bytes = transferred;
     Ok(outcome)
 }
 
@@ -216,19 +202,17 @@ pub(super) async fn download_path(
     local_path: &Path,
     _known_size: u64,
     is_directory: bool,
+    ignore_rules: &TransferIgnoreRules,
     mut on_progress: impl FnMut(u64, u64),
     is_cancelled: impl Fn() -> bool,
 ) -> Result<TransferOutcome> {
     let (entries, total_size) =
-        collect_remote_entries(sftp, remote_path, local_path, is_directory).await?;
+        collect_remote_entries(sftp, remote_path, local_path, is_directory, ignore_rules).await?;
     let mut transferred = 0_u64;
     let mut outcome = TransferOutcome {
         is_directory,
         total_size,
-        transferred_files: 0,
-        skipped_files: 0,
-        unchanged_entries: 0,
-        transferred_bytes: 0,
+        ..Default::default()
     };
 
     for entry in entries {
@@ -253,6 +237,7 @@ pub(super) async fn download_path(
                         .with_context(|| {
                             format!("创建本地目录 {} 失败", entry.local_path.display())
                         })?;
+                    outcome.created_directories += 1;
                 }
                 Err(error) => {
                     return Err(error).with_context(|| {
@@ -272,10 +257,11 @@ pub(super) async fn download_path(
                         entry.local_path.display()
                     );
                 }
-                let local_signature = from_local(&metadata);
-                if local_signature.compare(&entry.signature) == SyncDecision::Unchanged {
-                    outcome.skipped_files = outcome.skipped_files.saturating_add(1);
-                    outcome.unchanged_entries = outcome.unchanged_entries.saturating_add(1);
+                let local_signature = FileSignature::from_local(&metadata);
+                if metadata.is_file()
+                    && local_signature.compare(&entry.signature) == SyncDecision::Unchanged
+                {
+                    outcome.skip_unchanged_file();
                     log::debug!(
                         "SFTP 下载跳过未修改文件: remote={}, local={}, size={}, modified_at={:?}",
                         entry.remote_path,
@@ -323,38 +309,28 @@ pub(super) async fn download_path(
             .flush()
             .await
             .with_context(|| format!("刷新本地文件 {} 失败", entry.local_path.display()))?;
+        drop(target);
         if let Some(seconds) = entry.signature.modified_at {
-            let local_path = entry.local_path.clone();
-            tokio::task::spawn_blocking(move || {
-                set_file_mtime(
-                    &local_path,
-                    FileTime::from_unix_time(
-                        i64::from(u32::try_from(seconds).unwrap_or(u32::MAX)),
-                        0,
-                    ),
-                )
-                .with_context(|| format!("写入本地文件 {} mtime 失败", local_path.display()))
-            })
-            .await
-            .context("写入本地文件 mtime 任务失败")??;
+            set_local_modified(&entry.local_path, seconds).await?;
         }
         outcome.transferred_files = outcome.transferred_files.saturating_add(1);
-        outcome.transferred_bytes = outcome
-            .transferred_bytes
-            .saturating_add(entry.signature.size);
     }
-    on_progress(total_size, total_size);
+    outcome.transferred_bytes = transferred;
     Ok(outcome)
 }
 
 fn collect_local_entries(
     local_root: &Path,
     remote_root: &str,
+    ignore_rules: &TransferIgnoreRules,
 ) -> Result<(Vec<LocalTransferEntry>, u64)> {
     let mut entries = Vec::new();
     let mut total_size = 0_u64;
     let mut pending = vec![(local_root.to_owned(), remote_root.to_owned())];
     while let Some((local_path, remote_path)) = pending.pop() {
+        if ignore_rules.ignores_upload(&local_path) {
+            continue;
+        }
         let metadata = std::fs::symlink_metadata(&local_path)
             .with_context(|| format!("读取本地路径 {} 失败", local_path.display()))?;
         if metadata.file_type().is_symlink() {
@@ -365,7 +341,7 @@ fn collect_local_entries(
             local_path: local_path.clone(),
             remote_path: remote_path.clone(),
             is_directory,
-            signature: from_local(&metadata),
+            signature: FileSignature::from_local(&metadata),
         });
         if !is_directory {
             total_size = total_size.saturating_add(metadata.len());
@@ -388,6 +364,7 @@ async fn collect_remote_entries(
     remote_root: &str,
     local_root: &Path,
     is_directory: bool,
+    ignore_rules: &TransferIgnoreRules,
 ) -> Result<(Vec<RemoteTransferEntry>, u64)> {
     if !is_directory {
         let metadata = sftp
@@ -439,23 +416,24 @@ async fn collect_remote_entries(
             .with_context(|| format!("读取远程目录 {remote_path} 失败"))?;
         for child in children {
             let name = child.file_name();
-            if name == "." || name == ".." {
+            let child_path = child.path();
+            if name == "." || name == ".." || ignore_rules.ignores_download(&child_path) {
                 continue;
             }
             let metadata = child.metadata();
             let child_local_path = local_path.join(&name);
             if metadata.is_dir() {
-                pending.push((child.path(), child_local_path));
+                pending.push((child_path, child_local_path));
             } else {
                 total_size = total_size.saturating_add(metadata.len());
                 if metadata.mtime.is_none() {
                     log::warn!(
                         "SFTP sync metadata-error: remote mtime unavailable, remote={}",
-                        child.path()
+                        child_path
                     );
                 }
                 entries.push(RemoteTransferEntry {
-                    remote_path: child.path(),
+                    remote_path: child_path,
                     local_path: child_local_path,
                     is_directory: false,
                     signature: from_remote(&metadata),

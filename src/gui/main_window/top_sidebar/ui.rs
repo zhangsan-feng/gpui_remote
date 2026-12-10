@@ -1,21 +1,18 @@
-use crate::gui::settings_window::open_settings_window;
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::{
-    IconName, Sizable,
+    ActiveTheme, Icon, IconName, Sizable,
     button::{Button, ButtonVariants as _},
     h_flex,
-    menu::DropdownMenu as _,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{AppTitleBar, CreateSession};
+use super::AppTitleBar;
 
 impl AppTitleBar {
     pub(super) fn window_button(
         &self,
         id: &'static str,
-        label: &'static str,
+        icon: IconName,
         control: WindowControlArea,
         foreground: Hsla,
         hover_color: Hsla,
@@ -37,7 +34,7 @@ impl AppTitleBar {
                     _ => {}
                 }))
             })
-            .child(label)
+            .child(Icon::new(icon).small())
             .into_any_element()
     }
 
@@ -61,7 +58,7 @@ impl AppTitleBar {
                 window.remove_window();
                 log::debug!("Main window custom close handled: action=remove_window");
             }))
-            .child("×")
+            .child(Icon::new(IconName::WindowClose).small())
             .into_any_element()
     }
 }
@@ -72,12 +69,15 @@ impl AppTitleBar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let maximize_label = if window.is_maximized() { "❐" } else { "□" };
+        let maximize_icon = if window.is_maximized() {
+            IconName::WindowRestore
+        } else {
+            IconName::WindowMaximize
+        };
         let colors = cx.theme().colors;
         h_flex()
             .id("app-title-bar")
             .on_action(cx.listener(Self::open_session_window))
-            .on_action(cx.listener(Self::open_settings))
             .w_full()
             .h(px(38.))
             .flex_shrink_0()
@@ -100,29 +100,14 @@ impl AppTitleBar {
                             .ghost()
                             .small()
                             .label("会话")
-                            .dropdown_menu(|menu, _, _| {
-                                menu.menu_with_icon(
-                                    "新建会话",
-                                    IconName::Plus,
-                                    Box::new(CreateSession),
-                                )
-                            }),
+                            .on_click(cx.listener(Self::open_session_window_click)),
                     )
                     .child(
                         Button::new("settings-menu")
                             .ghost()
                             .small()
-                            .label("设置")
-                            .on_click(|_, window, cx| {
-                                open_settings_window(window, cx);
-                            }),
-                    )
-                    .child(
-                        Button::new("services-menu")
-                            .ghost()
-                            .small()
-                            .label("服务")
-                            .on_click(cx.listener(Self::open_services)),
+                            .label("菜单")
+                            .on_click(cx.listener(Self::open_settings)),
                     )
                     .child(
                         Button::new("about-menu")
@@ -145,7 +130,7 @@ impl AppTitleBar {
                     .border_color(colors.title_bar_border)
                     .child(self.window_button(
                         "window-min",
-                        "−",
+                        IconName::WindowMinimize,
                         WindowControlArea::Min,
                         colors.foreground,
                         colors.list_hover,
@@ -153,7 +138,7 @@ impl AppTitleBar {
                     ))
                     .child(self.window_button(
                         "window-max",
-                        maximize_label,
+                        maximize_icon,
                         WindowControlArea::Max,
                         colors.foreground,
                         colors.list_hover,

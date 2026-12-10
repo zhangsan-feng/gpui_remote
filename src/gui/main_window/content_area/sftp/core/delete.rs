@@ -1,6 +1,8 @@
 use gpui_kit::*;
 
-use super::super::{DeleteLocalEntry, DeleteRemoteEntry, SftpView};
+use super::super::{
+    DeleteLocalEntry, DeleteRemoteEntry, SftpView, internal::parent_path, ui::PathTarget,
+};
 
 impl SftpView {
     pub(in crate::gui::main_window::content_area::sftp) fn delete_local_entry(
@@ -13,6 +15,11 @@ impl SftpView {
             return;
         }
         let paths = action.0.clone();
+        let parents = paths
+            .iter()
+            .filter_map(|path| path.parent())
+            .map(|parent| parent.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
         let Some(workspace_id) = self.selected_workspace_id.clone() else {
             return;
         };
@@ -29,15 +36,19 @@ impl SftpView {
 
         let application = crate::application::APPLICATION.clone();
         cx.spawn(async move |this, cx| {
+            let task_workspace_id = workspace_id.clone();
             let result = crate::application::run_application(async move {
                 application
                     .sftp
-                    .delete_local_paths_checked(workspace_id, paths)
+                    .delete_local_paths_checked(task_workspace_id, paths)
                     .await
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                if this.local.path != current_directory.display().to_string() {
+                this.refresh_tree_branches(&workspace_id, PathTarget::Local, Some(&parents), cx);
+                if this.selected_workspace_id.as_deref() != Some(&workspace_id)
+                    || this.local.path != current_directory.display().to_string()
+                {
                     return;
                 }
                 this.local.loading = false;
@@ -67,6 +78,10 @@ impl SftpView {
             return;
         };
         let items = action.items.clone();
+        let parents = items
+            .iter()
+            .map(|item| parent_path(&item.path))
+            .collect::<Vec<_>>();
         let count = items.len();
         let refresh_path = snapshot.remote.path;
         let application = crate::application::APPLICATION.clone();
@@ -77,7 +92,8 @@ impl SftpView {
             count
         );
         let task_workspace_id = workspace_id.to_owned();
-        cx.spawn(async move |_this, _cx| {
+        cx.spawn(async move |this, cx| {
+            let request_workspace_id = task_workspace_id.clone();
             let items = items
                 .into_iter()
                 .map(|item| crate::application::sftp::RemoteDeleteItem {
@@ -88,12 +104,21 @@ impl SftpView {
             if let Err(error) = crate::application::run_application(async move {
                 application
                     .sftp
-                    .delete_remote_paths_checked(task_workspace_id, items)
+                    .delete_remote_paths_checked(request_workspace_id, items)
                     .await
             })
             .await
             {
                 log::warn!("SFTP 批量删除请求失败: {error}");
+            } else {
+                let _ = this.update(cx, |this, cx| {
+                    this.refresh_tree_branches(
+                        &task_workspace_id,
+                        PathTarget::Remote,
+                        Some(&parents),
+                        cx,
+                    );
+                });
             }
         })
         .detach();

@@ -3,6 +3,7 @@ use crate::{
     domain::session::{
         NewSession, SessionGroup, SessionGroupTarget, SessionProfile, SftpSessionState,
     },
+    domain::sftp::{TransferIgnorePaths, TransferIgnoreRules},
     infrastructure::InfrastructureContext,
 };
 
@@ -16,6 +17,18 @@ impl InfrastructureContext {
         tokio::task::spawn_blocking(move || repository.session_sidebar()).await?
     }
 
+    pub(crate) async fn create_session_group(
+        &self,
+        parent_id: Option<String>,
+        name: String,
+    ) -> anyhow::Result<String> {
+        let repository = self.storage()?.session.clone();
+        tokio::task::spawn_blocking(move || {
+            repository.create_session_group(parent_id.as_deref(), &name)
+        })
+        .await?
+    }
+
     pub(crate) async fn move_session_to_group(
         &self,
         session_id: String,
@@ -24,6 +37,34 @@ impl InfrastructureContext {
         let repository = self.storage()?.session.clone();
         tokio::task::spawn_blocking(move || repository.move_session_to_group(&session_id, target))
             .await?
+    }
+
+    pub(crate) async fn rename_session_group(
+        &self,
+        id: String,
+        name: String,
+    ) -> anyhow::Result<()> {
+        let repository = self.storage()?.session.clone();
+        tokio::task::spawn_blocking(move || repository.rename_session_group(&id, &name)).await?
+    }
+
+    pub(crate) async fn delete_session_group(&self, id: String) -> anyhow::Result<Option<String>> {
+        let repository = self.storage()?.session.clone();
+        tokio::task::spawn_blocking(move || repository.delete_session_group(&id)).await?
+    }
+
+    pub(crate) async fn reorder_sidebar_session(
+        &self,
+        group_id: Option<String>,
+        session_id: String,
+        target_id: String,
+        after: bool,
+    ) -> anyhow::Result<()> {
+        let repository = self.storage()?.session.clone();
+        tokio::task::spawn_blocking(move || {
+            repository.reorder_sidebar_session(group_id.as_deref(), &session_id, &target_id, after)
+        })
+        .await?
     }
 
     pub(super) fn storage(&self) -> anyhow::Result<&Storage> {
@@ -94,6 +135,19 @@ impl InfrastructureContext {
         })
     }
 
+    pub(crate) async fn update_transfer_ignores(
+        &self,
+        profile_id: String,
+        paths: TransferIgnorePaths,
+        ignored: bool,
+    ) -> anyhow::Result<TransferIgnoreRules> {
+        let repository = self.storage()?.session.clone();
+        tokio::task::spawn_blocking(move || {
+            repository.update_transfer_ignores(&profile_id, paths, ignored)
+        })
+        .await?
+    }
+
     pub(crate) fn update_sftp_local_path(
         &self,
         id: String,
@@ -135,9 +189,58 @@ impl InfrastructureContext {
     pub(crate) async fn save_network_configs(
         &self,
         configs: crate::domain::network_config::NetworkConfigs,
+        deleted: Option<(bool, String)>,
     ) -> Result<(), String> {
         let repository = self.storage().map_err(|e| e.to_string())?.session.clone();
-        tokio::task::spawn_blocking(move || repository.save_network_configs(&configs))
+        tokio::task::spawn_blocking(move || repository.save_network_configs(&configs, deleted))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn export_sqlite_snapshot(
+        &self,
+    ) -> Result<super::SqliteSyncSnapshot, String> {
+        let repository = self.storage().map_err(|e| e.to_string())?.session.clone();
+        tokio::task::spawn_blocking(move || repository.export_sqlite_snapshot())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn merge_sqlite_snapshot(
+        &self,
+        snapshot: super::SqliteSyncSnapshot,
+    ) -> Result<super::SqliteMergeStats, String> {
+        let repository = self.storage().map_err(|e| e.to_string())?.session.clone();
+        tokio::task::spawn_blocking(move || repository.merge_sqlite_snapshot(snapshot))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn migrate_plaintext_credentials(&self) -> Result<usize, String> {
+        let repository = self.storage().map_err(|e| e.to_string())?.session.clone();
+        tokio::task::spawn_blocking(move || repository.migrate_plaintext_credentials())
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn load_known_hosts(
+        &self,
+    ) -> Result<std::collections::BTreeMap<String, String>, String> {
+        tokio::task::spawn_blocking(super::load_known_hosts)
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+
+    pub(crate) async fn merge_known_hosts(
+        &self,
+        known_hosts: std::collections::BTreeMap<String, String>,
+    ) -> Result<usize, String> {
+        tokio::task::spawn_blocking(move || super::merge_known_hosts(&known_hosts))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())

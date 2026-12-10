@@ -3,7 +3,7 @@ use std::{collections::HashSet, path::PathBuf, sync::Arc, time::Instant};
 use serde::Serialize;
 
 use crate::domain::{
-    sftp::{LocalEntry, SftpEntry},
+    sftp::{LocalEntry, SftpEntry, TransferIgnoreRules},
     terminal::TerminalStatus,
 };
 
@@ -58,6 +58,7 @@ pub(crate) struct TransferRecord {
     pub(crate) direction: String,
     pub(crate) target: String,
     pub(crate) request: TransferRequest,
+    pub(crate) ignore_rules: Arc<TransferIgnoreRules>,
     pub(crate) progress: f32,
     pub(crate) transferred_bytes: u64,
     pub(crate) total_bytes: u64,
@@ -101,6 +102,7 @@ pub(in crate::data_context) struct SftpWorkspaceData {
     pub(in crate::data_context) remote_navigation_generation: u64,
     pub(in crate::data_context) transfers: Vec<TransferRecord>,
     pub(in crate::data_context) watches: Vec<SftpWatchSummary>,
+    pub(in crate::data_context) ignore_rules: Arc<TransferIgnoreRules>,
     pub(in crate::data_context) cancelled_transfers: HashSet<u64>,
     pub(in crate::data_context) last_transfer_notification: Option<Instant>,
     pub(in crate::data_context) remote_revision: u64,
@@ -116,6 +118,7 @@ impl Default for SftpWorkspaceData {
             remote_navigation_generation: 0,
             transfers: Vec::new(),
             watches: Vec::new(),
+            ignore_rules: Arc::default(),
             cancelled_transfers: HashSet::new(),
             last_transfer_notification: None,
             remote_revision: 0,
@@ -180,6 +183,8 @@ pub struct SftpWorkspaceSnapshot {
     pub local: SftpDirectorySummary,
     pub transfers: Vec<SftpTransferInfo>,
     pub watches: Vec<SftpWatchSummary>,
+    #[serde(skip)]
+    pub(crate) ignore_rules: Arc<TransferIgnoreRules>,
     pub status: String,
     pub remote_revision: u64,
 }
@@ -197,6 +202,7 @@ impl Default for SftpWorkspaceSnapshot {
             },
             transfers: Vec::new(),
             watches: Vec::new(),
+            ignore_rules: Arc::default(),
             status: "connecting".to_owned(),
             remote_revision: 0,
         }

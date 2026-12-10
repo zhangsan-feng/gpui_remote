@@ -1,44 +1,59 @@
 use gpui_kit::*;
 
-use crate::domain::session::{ConnectionProtocol as DomainConnectionProtocol, NewSession};
+use crate::domain::session::NewSession;
 
 use super::{ConnectionProtocol, SessionOperationWindow};
 
 impl SessionOperationWindow {
     pub(super) fn draft(&self, cx: &App) -> Result<NewSession, String> {
-        let proxy = self
-            .proxy_select
-            .read(cx)
-            .selected_value()
-            .and_then(|choice| choice.config.clone());
-        let connection_protocol = match self.protocol {
-            ConnectionProtocol::SshAndSftp => DomainConnectionProtocol::SshAndSftp,
-            ConnectionProtocol::Mysql => DomainConnectionProtocol::Mysql,
-            ConnectionProtocol::Pgsql => DomainConnectionProtocol::Pgsql,
-            ConnectionProtocol::Redis => DomainConnectionProtocol::Redis,
+        let proxy = if self.protocol.is_ftp() {
+            None
+        } else {
+            self.proxy_select.read(cx).selected_value()
         };
-        let ssh_reverse_tunnel = if self.protocol == ConnectionProtocol::SshAndSftp {
-            self.tunnel_select
-                .read(cx)
-                .selected_value()
-                .and_then(|choice| choice.config.clone())
+        let tunnel = if self.protocol == ConnectionProtocol::SshAndSftp {
+            self.selected_tunnel(cx)
         } else {
             None
         };
         let draft = NewSession {
-            connection_protocol,
+            connection_protocol: self.protocol,
             name: self.name.read(cx).value().trim().to_owned(),
             host: self.host.read(cx).value().trim().to_owned(),
             port: parse_port(self.port.read(cx).value().as_ref(), "连接")?,
             username: self.username.read(cx).value().trim().to_owned(),
             password: self.password.read(cx).value().to_string(),
-            private_key_path: self.private_key_path.clone(),
-            proxy,
-            ssh_reverse_tunnel,
+            private_key_path: if self.protocol.is_ftp() {
+                None
+            } else {
+                self.private_key_path.clone()
+            },
+            proxy_config_id: proxy.and_then(|choice| choice.id.clone()),
+            ssh_tunnel_config_id: tunnel.and_then(|choice| choice.id.clone()),
+            proxy: proxy.and_then(|choice| choice.config.clone()),
+            ssh_reverse_tunnel: tunnel.and_then(|choice| choice.config.clone()),
         };
 
         draft.validate().map_err(str::to_owned)?;
         Ok(draft)
+    }
+
+    pub(super) fn select_protocol(
+        &mut self,
+        protocol: ConnectionProtocol,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let old_default = if self.protocol.is_ftp() { "21" } else { "22" };
+        let port = self.port.read(cx).value();
+        if port.trim().is_empty() || port.as_ref() == old_default {
+            let default_port = if protocol.is_ftp() { "21" } else { "22" };
+            self.port
+                .update(cx, |input, cx| input.set_value(default_port, window, cx));
+        }
+        self.protocol = protocol;
+        self.error = None;
+        cx.notify();
     }
 
     pub(super) fn choose_private_key(

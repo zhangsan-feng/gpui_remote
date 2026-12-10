@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use crate::data_context::SftpWorkspaceSnapshot;
 
-use super::SftpView;
+use super::{SftpView, ui::PathTarget};
 
 impl SftpView {
     pub(super) fn selected_snapshot(&self) -> Option<SftpWorkspaceSnapshot> {
@@ -59,6 +59,9 @@ impl SftpView {
 
     pub(super) fn refresh_local(&mut self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.change_local_directory(PathBuf::from(&self.local.path), cx);
+        if let Some(workspace_id) = self.selected_workspace_id.clone() {
+            self.refresh_tree_branches(&workspace_id, PathTarget::Local, None, cx);
+        }
     }
 
     pub(super) fn go_remote_back(
@@ -87,6 +90,9 @@ impl SftpView {
             return;
         };
         self.change_remote_directory(snapshot.remote.path, cx);
+        if let Some(workspace_id) = self.selected_workspace_id.clone() {
+            self.refresh_tree_branches(&workspace_id, PathTarget::Remote, None, cx);
+        }
         cx.notify();
     }
 

@@ -59,6 +59,7 @@ struct VisualSettings {
 }
 
 struct CustomerUiThemeState {
+    id: String,
     theme: AppTheme,
     colors: ColorOverrides,
     visual: VisualSettings,
@@ -82,4 +83,8 @@ pub(crate) fn init(
 ) {
     core::initialize(cx, settings, persist_settings, settings_changed);
     core::apply_theme(cx);
+}
+
+pub(crate) fn reload_from_settings(cx: &mut App, settings: ThemeSettings) {
+    core::reload_from_settings(cx, settings);
 }

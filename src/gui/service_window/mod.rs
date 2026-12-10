@@ -3,7 +3,6 @@ use gpui_kit::*;
 
 mod active_connections;
 mod core;
-mod external;
 mod http_proxy_core;
 mod http_proxy_ui;
 mod port_forward_core;
@@ -17,10 +16,8 @@ mod ssh_server_core;
 mod ssh_server_ui;
 mod ui;
 
-pub(crate) use external::open_services_window;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ServicesSection {
+pub(crate) enum ServicesSection {
     Mcp,
     PortForward,
     HttpProxy,
@@ -70,7 +67,7 @@ pub struct ServicesOperationWindow {
 }
 
 impl ServicesOperationWindow {
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mcp_settings = crate::application::APPLICATION
             .clone()
             .mcp
@@ -284,6 +281,13 @@ impl ServicesOperationWindow {
             port_forward_error: None,
             port_forward_busy: true,
             port_forward_delete_confirmation: None,
+        }
+    }
+
+    pub(crate) fn set_section(&mut self, section: ServicesSection, cx: &mut Context<Self>) {
+        if self.active_section != section {
+            self.active_section = section;
+            cx.notify();
         }
     }
 

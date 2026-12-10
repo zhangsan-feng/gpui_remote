@@ -108,7 +108,7 @@ impl SftpView {
             PathTarget::Remote => "打开远程路径",
         };
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(window_size, cx)),
+            window_bounds: Some(WindowBounds::centered(None, window_size, cx)),
             window_min_size: Some(size(px(460.), px(340.))),
             titlebar: Some(TitlebarOptions {
                 title: None,
@@ -122,7 +122,7 @@ impl SftpView {
             ..Default::default()
         };
         let parent = cx.weak_entity();
-        let _ = cx.open_window(options, move |window, cx| {
+        cx.open_window(options, move |window, cx| {
             window.on_window_should_close(cx, |window, _| {
                 window.remove_window();
                 false
@@ -131,6 +131,7 @@ impl SftpView {
                 PathInputDialog::new(parent, workspace_id, target, path, title, window, cx)
             });
             cx.new(|cx| gpui_kit::component::Root::new(dialog, window, cx))
-        });
+        })
+        .detach_and_log_err(cx);
     }
 }

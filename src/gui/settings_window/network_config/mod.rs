@@ -1,6 +1,7 @@
 mod core;
 mod ui;
 
+use crate::domain::session::ProxyProtocol;
 use gpui_kit::component::input::InputState;
 use gpui_kit::*;
 
@@ -8,6 +9,7 @@ pub(super) struct NetworkConfigEditor {
     proxy: bool,
     editing: Option<String>,
     show_editor: bool,
+    proxy_protocol: ProxyProtocol,
     address: Entity<InputState>,
     port: Entity<InputState>,
     username: Entity<InputState>,
@@ -36,6 +38,7 @@ impl NetworkConfigEditor {
             proxy,
             editing: None,
             show_editor: false,
+            proxy_protocol: ProxyProtocol::default(),
             address: Self::input(
                 if proxy {
                     "代理主机"

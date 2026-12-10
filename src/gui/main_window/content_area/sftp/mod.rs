@@ -22,6 +22,8 @@ struct SftpProjection {
     snapshot: SftpWorkspaceSnapshot,
     local_navigation_tail: Option<tokio::sync::oneshot::Receiver<()>>,
     remote_navigation_tail: Option<tokio::sync::oneshot::Receiver<()>>,
+    local_tree: core::DirectoryTree,
+    remote_tree: core::DirectoryTree,
 }
 
 pub(in crate::gui::main_window::content_area) struct SftpView {
@@ -127,6 +129,22 @@ struct DeleteRemoteEntry {
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = sftp, no_json)]
 struct UploadLocalEntry(Vec<PathBuf>);
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = sftp, no_json)]
+struct SetUploadIgnored {
+    workspace_id: String,
+    paths: Vec<PathBuf>,
+    ignored: bool,
+}
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = sftp, no_json)]
+struct SetDownloadIgnored {
+    workspace_id: String,
+    paths: Vec<String>,
+    ignored: bool,
+}
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = sftp, no_json)]

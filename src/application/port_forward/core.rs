@@ -31,6 +31,7 @@ impl PortForwardApplication {
                 break;
             }
         }
+        rule.updated_at = chrono::Utc::now().to_rfc3339();
         rules.push(rule.clone());
         INFRASTRUCTURE.save_port_forward_rules(rules).await?;
         self.reset_status(&rule.id, None);
@@ -48,6 +49,7 @@ impl PortForwardApplication {
         let index = find_rule(&rules, &id)?;
         require_disabled(&rules[index])?;
         replacement.id = id.clone();
+        replacement.updated_at = chrono::Utc::now().to_rfc3339();
         rules[index] = replacement.clone();
         INFRASTRUCTURE.save_port_forward_rules(rules).await?;
         self.reset_status(&id, None);
@@ -84,6 +86,7 @@ impl PortForwardApplication {
             rules[index] = normalize_rule(rules[index].clone())?;
         }
         rules[index].enabled = enabled;
+        rules[index].updated_at = chrono::Utc::now().to_rfc3339();
         let rule = rules[index].clone();
         INFRASTRUCTURE.save_port_forward_rules(rules).await?;
         if enabled {
@@ -149,6 +152,87 @@ impl PortForwardApplication {
             }
         }
         Ok(())
+    }
+
+    pub(super) async fn merge_rules_internal(
+        &self,
+        incoming_rules: Vec<PortForwardRule>,
+    ) -> ApplicationResult<(usize, usize)> {
+        let _guard = self.mutations.lock().await;
+        let mut rules = load_rules().await?;
+        let mut added = 0usize;
+        let mut updated = 0usize;
+        let mut to_restart = Vec::new();
+        let now = chrono::Utc::now().to_rfc3339();
+
+        for mut incoming in incoming_rules {
+            if uuid::Uuid::parse_str(incoming.id.trim()).is_err() {
+                incoming.id = uuid::Uuid::new_v4().to_string();
+            }
+            let normalized = match normalize_rule(incoming) {
+                Ok(rule) => rule,
+                Err(_) => continue,
+            };
+            if let Some(local) = rules.iter_mut().find(|r| r.id == normalized.id) {
+                if !normalized.updated_at.is_empty()
+                    && (local.updated_at.is_empty() || normalized.updated_at > local.updated_at)
+                {
+                    let was_enabled = local.enabled;
+                    *local = normalized.clone();
+                    updated += 1;
+                    if was_enabled || local.enabled {
+                        to_restart.push(local.clone());
+                    }
+                }
+            } else {
+                let mut rule = normalized;
+                if rule.updated_at.is_empty() {
+                    rule.updated_at = now.clone();
+                }
+                let port_conflict = rules.iter().any(|existing| {
+                    existing.listen_host == rule.listen_host
+                        && existing.listen_port == rule.listen_port
+                });
+                if port_conflict {
+                    rule.enabled = false;
+                }
+                if rule.enabled {
+                    to_restart.push(rule.clone());
+                }
+                let rule_id = rule.id.clone();
+                rules.push(rule);
+                {
+                    let mut statuses = self
+                        .statuses
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner());
+                    statuses.statuses.entry(rule_id.clone()).or_insert_with(|| {
+                        PortForwardStatus {
+                            rule_id,
+                            ..Default::default()
+                        }
+                    });
+                    DATA_CONTEXT.set_port_forward_statuses(statuses.statuses.clone());
+                }
+                added += 1;
+            }
+        }
+
+        if added > 0 || updated > 0 {
+            INFRASTRUCTURE.save_port_forward_rules(rules).await?;
+            for rule in to_restart {
+                let id = rule.id.clone();
+                let _ = INFRASTRUCTURE.stop_port_forward(id.clone()).await;
+                if rule.enabled {
+                    if let Err(error) = self.start(rule).await {
+                        log::warn!("port_forward_sync_start_failed rule_id={id} error={error}");
+                    }
+                } else {
+                    self.reset_status(&id, None);
+                }
+            }
+        }
+        Ok((added, updated))
     }
 
     async fn start(&self, rule: PortForwardRule) -> ApplicationResult<()> {
@@ -237,12 +321,23 @@ fn merge_runtime(
 }
 
 async fn load_rules() -> ApplicationResult<Vec<PortForwardRule>> {
-    let rules = INFRASTRUCTURE.load_port_forward_rules().await?;
+    let mut rules = INFRASTRUCTURE.load_port_forward_rules().await?;
     let mut ids = HashSet::new();
-    for rule in &rules {
-        if rule.id.trim().is_empty() || !ids.insert(rule.id.clone()) {
-            return Err("端口转发配置包含空或重复规则 ID，请修复配置文件".to_owned());
+    let mut migrated = false;
+    for rule in &mut rules {
+        if uuid::Uuid::parse_str(rule.id.trim()).is_err() || !ids.insert(rule.id.clone()) {
+            loop {
+                let candidate = uuid::Uuid::new_v4().to_string();
+                if ids.insert(candidate.clone()) {
+                    rule.id = candidate;
+                    migrated = true;
+                    break;
+                }
+            }
         }
+    }
+    if migrated {
+        let _ = INFRASTRUCTURE.save_port_forward_rules(rules.clone()).await;
     }
     Ok(rules)
 }
@@ -271,6 +366,7 @@ fn normalize_rule(rule: PortForwardRule) -> ApplicationResult<PortForwardRule> {
     })?;
     normalized.id = rule.id;
     normalized.enabled = rule.enabled;
+    normalized.updated_at = rule.updated_at;
     Ok(normalized)
 }
 
@@ -292,6 +388,7 @@ fn normalize_draft(draft: PortForwardRuleDraft) -> ApplicationResult<PortForward
         target_host,
         target_port: parse_port(&draft.target_port, "目标")?,
         enabled: false,
+        updated_at: String::new(),
     })
 }
 

@@ -5,27 +5,38 @@ use gpui_kit::component::{
 };
 use gpui_kit::*;
 
-use crate::gui::component::theme;
+use crate::gui::{
+    component::theme,
+    service_window::{ServicesOperationWindow, ServicesSection},
+};
 
 mod core;
 mod external;
+mod lan_sync;
 mod network_config;
+mod security;
 mod ui;
 
 pub(crate) use external::{open_network_settings_window, open_settings_window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum SettingsSection {
+pub(crate) enum SettingsSection {
     Theme,
     Wallpaper,
     Terminal,
     Proxy,
     SshTunnel,
+    Security,
+    LanSync,
+    Service(ServicesSection),
 }
 
 pub struct SettingsOperationWindow {
     proxy_editor: Entity<network_config::NetworkConfigEditor>,
     tunnel_editor: Entity<network_config::NetworkConfigEditor>,
+    security_panel: Entity<security::SecuritySettingsPanel>,
+    lan_sync_panel: Entity<lan_sync::LanSyncSettingsPanel>,
+    services_panel: Entity<ServicesOperationWindow>,
     color_picker: Entity<ColorPickerState>,
     font_color_picker: Entity<ColorPickerState>,
     background_color_picker: Entity<ColorPickerState>,
@@ -130,6 +141,9 @@ impl SettingsOperationWindow {
         Self {
             proxy_editor: cx.new(|cx| network_config::NetworkConfigEditor::new(true, window, cx)),
             tunnel_editor: cx.new(|cx| network_config::NetworkConfigEditor::new(false, window, cx)),
+            security_panel: cx.new(|cx| security::SecuritySettingsPanel::new(window, cx)),
+            lan_sync_panel: cx.new(|cx| lan_sync::LanSyncSettingsPanel::new(window, cx)),
+            services_panel: cx.new(|cx| ServicesOperationWindow::new(window, cx)),
             color_picker,
             font_color_picker,
             background_color_picker,
@@ -137,8 +151,26 @@ impl SettingsOperationWindow {
             selected_color_picker,
             wallpaper_opacity,
             wallpaper_error: None,
-            active_section: SettingsSection::Theme,
+            active_section: SettingsSection::Proxy,
         }
+    }
+
+    fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
+        self.active_section = section;
+        match section {
+            SettingsSection::Service(service_section) => {
+                self.services_panel.update(cx, |panel, cx| {
+                    panel.set_section(service_section, cx);
+                });
+            }
+            SettingsSection::Security => {
+                self.security_panel.update(cx, |panel, cx| {
+                    panel.refresh_status(cx);
+                });
+            }
+            _ => {}
+        }
+        cx.notify();
     }
 
     pub(super) fn sync_color_pickers(&self, window: &mut Window, cx: &mut Context<Self>) {

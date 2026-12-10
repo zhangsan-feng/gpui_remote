@@ -1,9 +1,11 @@
 use super::{
-    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteSession, DraggedSession, EditSession,
-    MoveToGroup, OpenSshTunnel, SessionComponent, tree::SidebarRow,
+    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteGroup, DeleteSession, DraggedSession,
+    EditSession, MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent, SessionDropTarget,
+    tree::SidebarRow,
 };
 use crate::domain::session::{ConnectionProtocol, SessionGroup};
 use crate::gui::component::session_tree::indent;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
 use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::Scrollbar;
@@ -54,7 +56,7 @@ impl SessionComponent {
                     div()
                         .text_xs()
                         .text_color(component_colors.muted_foreground)
-                        .child("试试其他主机名或用户名。"),
+                        .child("试试其他分组名、主机名或用户名。"),
                 )
                 .into_any_element()
         } else {
@@ -76,7 +78,13 @@ impl SessionComponent {
                             SidebarRow::Session(session, depth) => {
                                 self.session_row(session, depth, cx)
                             }
-                        })),
+                        }))
+                        .child(div().h(px(12.)).w_full().flex_shrink_0().when(
+                            self.drop_target == Some(SessionDropTarget::Ungrouped),
+                            |target| {
+                                target.child(div().h(px(3.)).w_full().bg(component_colors.primary))
+                            },
+                        )),
                 )
                 .child(Scrollbar::vertical(&self.scroll).viewport_from_layout())
                 .into_any_element()
@@ -89,15 +97,22 @@ impl SessionComponent {
             .on_action(cx.listener(Self::close_ssh_tunnel))
             .on_action(cx.listener(Self::edit_session))
             .on_action(cx.listener(Self::move_to_group))
+            .on_action(cx.listener(Self::rename_group))
+            .on_action(cx.listener(Self::delete_group))
             .on_action(cx.listener(Self::delete_session))
             .on_drag_move(
                 cx.listener(|this, event: &DragMoveEvent<DraggedSession>, _, cx| {
-                    if !event.bounds.contains(&event.event.position) {
+                    if !event.bounds.contains(&event.event.position)
+                        || !this.scroll.bounds().contains(&event.event.position)
+                    {
                         this.set_drop_target(None, cx);
                     } else if event.drag(cx).owner == cx.entity_id() {
-                        let from = event.drag(cx).id.clone();
-                        if let Some(target) = this.trailing_drop_target(event.event.position, cx) {
-                            this.set_drop_target_for(&from, &target, cx);
+                        let target =
+                            this.trailing_drop_target(&event.drag(cx).id, event.event.position, cx);
+                        if target.is_some()
+                            || this.drop_target == Some(SessionDropTarget::Ungrouped)
+                        {
+                            this.set_drop_target(target, cx);
                         }
                     }
                 }),
@@ -130,6 +145,16 @@ impl SessionComponent {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .child("会话"),
+                    )
+                    .child(
+                        Button::new("new-sidebar-session-group")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Folder)
+                            .label("新建分组")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_group_window(None, window, cx);
+                            })),
                     ),
             )
             .child(
@@ -179,7 +204,12 @@ impl SessionComponent {
         .size_full()
     }
 
-    fn drop_surface(&self, target_id: String, cx: &Context<Self>) -> impl IntoElement {
+    fn drop_surface(
+        &self,
+        target_id: String,
+        finish_drag: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + Copy + 'static,
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
         let owner = cx.entity();
         // Match release against the same visible rectangle used while dragging.
         // Capture runs before child controls can consume the mouse-up event.
@@ -200,7 +230,7 @@ impl SessionComponent {
                         && event.button == MouseButton::Left
                         && bounds.contains(&event.position)
                     {
-                        owner.update(cx, |this, cx| this.finish_drag_on(&target_id, window, cx));
+                        owner.update(cx, |this, cx| finish_drag(this, &target_id, window, cx));
                     }
                 });
             },
@@ -218,9 +248,14 @@ impl SessionComponent {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = group.id.clone();
+        let click_id = id.clone();
+        let hover_id = id.clone();
+        let menu_id = id.clone();
+        let sidebar = cx.entity();
         let colors = cx.theme().colors;
         h_flex()
             .id(format!("session-group-{id}"))
+            .relative()
             .h(px(34.))
             .w_full()
             .min_w_0()
@@ -230,6 +265,26 @@ impl SessionComponent {
             .gap_2()
             .cursor_pointer()
             .hover(move |style| style.bg(colors.list_hover))
+            .can_drop(move |drag, _, cx| {
+                drag.downcast_ref::<DraggedSession>().is_some_and(|drag| {
+                    drag.owner == sidebar.entity_id()
+                        && sidebar
+                            .read(cx)
+                            .can_drop_in_group(&drag.id, Some(&hover_id))
+                })
+            })
+            .drag_over::<DraggedSession>(move |style, _, _, _| {
+                style.bg(colors.primary.opacity(0.16))
+            })
+            .on_drag_move(
+                cx.listener(|this, event: &DragMoveEvent<DraggedSession>, _, cx| {
+                    if event.drag(cx).owner == cx.entity_id()
+                        && event.bounds.contains(&event.event.position)
+                    {
+                        this.set_drop_target(None, cx);
+                    }
+                }),
+            )
             .child(
                 Icon::new(if expanded {
                     IconName::ChevronDown
@@ -255,11 +310,28 @@ impl SessionComponent {
                     .child(group.name.clone()),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.collapsed_groups.remove(&id) {
-                    this.collapsed_groups.insert(id.clone());
+                if !this.collapsed_groups.remove(&click_id) {
+                    this.collapsed_groups.insert(click_id.clone());
                 }
                 cx.notify();
             }))
+            .child(self.drop_surface(
+                id,
+                |this, id, window, cx| this.finish_drag_on_group(Some(id), window, cx),
+                cx,
+            ))
+            .context_menu(move |menu, _, _| {
+                menu.menu_with_icon(
+                    "重命名",
+                    IconName::Settings2,
+                    Box::new(RenameGroup(menu_id.clone())),
+                )
+                .menu_with_icon(
+                    "删除分组",
+                    IconName::CircleX,
+                    Box::new(DeleteGroup(menu_id.clone())),
+                )
+            })
             .into_any_element()
     }
 
@@ -278,11 +350,10 @@ impl SessionComponent {
         let session_id = session.id.clone();
         let drag_owner = cx.entity();
         let hover_id = session.id.clone();
-        let drop_side = self
-            .drop_target
-            .as_ref()
-            .filter(|(id, _)| id == &session.id)
-            .map(|(_, after)| *after);
+        let drop_side = match &self.drop_target {
+            Some(SessionDropTarget::Reorder(id, after)) if id == &session.id => Some(*after),
+            _ => None,
+        };
         let accent = cx.theme().primary;
         let menu_id = session.id.clone();
         let protocol = session.connection_protocol;
@@ -301,7 +372,7 @@ impl SessionComponent {
             .w_full()
             .min_w_0()
             .flex_shrink_0()
-            .pl(indent(depth))
+            .pl(indent(depth) + if depth > 0 { px(8.) } else { px(0.) })
             .pr_3()
             .gap_3()
             .cursor_grab()
@@ -387,10 +458,13 @@ impl SessionComponent {
                     window.mouse_position(),
                     window.scale_factor()
                 );
-                drag_owner.update(cx, |this, _| this.drag_source = Some(drag.id.clone()));
+                drag_owner.update(cx, |this, cx| {
+                    this.drag_source = Some(drag.id.clone());
+                    cx.notify();
+                });
                 cx.new(|_| drag.clone())
             })
-            .child(self.drop_surface(session.id.clone(), cx))
+            .child(self.drop_surface(session.id.clone(), Self::finish_drag_on, cx))
             .context_menu(move |menu, _, _| {
                 let session_id = menu_id.clone();
                 let menu = match Some((protocol, configured, active)) {
@@ -422,6 +496,12 @@ impl SessionComponent {
                             menu
                         }
                     }
+                    Some((ConnectionProtocol::Ftp | ConnectionProtocol::Ftps, _, _)) => menu
+                        .menu_with_icon(
+                            format!("打开 {}", protocol.as_str()),
+                            IconName::FolderOpen,
+                            Box::new(ConnectSftpSession(session_id.clone())),
+                        ),
                     Some((
                         ConnectionProtocol::Mysql
                         | ConnectionProtocol::Pgsql

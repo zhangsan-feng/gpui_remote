@@ -4,15 +4,46 @@ use crate::{
         session::validation,
         sftp::{RemoteDeleteItem, mapping},
     },
-    data_context::{SftpTransferSummary, SftpWatchSummary},
-    domain::session::Protocol,
+    data_context::{SftpDirectorySummary, SftpTransferSummary, SftpWatchSummary},
+    domain::sftp::TransferIgnorePaths,
 };
 
-use super::{BrowseDirectory, SftpApplication};
+use super::{BrowseDirectory, BrowseDirectoryEntry, SftpApplication};
+
+impl From<SftpDirectorySummary> for BrowseDirectory {
+    fn from(directory: SftpDirectorySummary) -> Self {
+        Self {
+            path: directory.path,
+            children: directory
+                .entries
+                .into_iter()
+                .filter(|entry| entry.is_directory)
+                .map(|entry| BrowseDirectoryEntry {
+                    name: entry.name,
+                    path: entry.path,
+                })
+                .collect(),
+        }
+    }
+}
 
 impl SftpApplication {
-    pub(crate) async fn browse_local_path(&self, path: String) -> ApplicationResult<BrowseDirectory> {
-        self.browse_local_directory(path.into()).await
+    pub(crate) async fn set_transfer_ignores(
+        &self,
+        profile_id: String,
+        paths: TransferIgnorePaths,
+        ignored: bool,
+    ) -> ApplicationResult<()> {
+        self.save_transfer_ignores(profile_id, paths, ignored).await
+    }
+
+    pub(crate) async fn browse_local_path(
+        &self,
+        path: String,
+    ) -> ApplicationResult<BrowseDirectory> {
+        self.browse_local_directory(path.into())
+            .await
+            .map(Into::into)
     }
 
     pub(crate) async fn browse_remote_path(
@@ -20,6 +51,23 @@ impl SftpApplication {
         workspace_id: &str,
         path: String,
     ) -> ApplicationResult<BrowseDirectory> {
+        self.browse_remote_directory(workspace_id, path)
+            .await
+            .map(Into::into)
+    }
+
+    pub(crate) async fn browse_local_entries(
+        &self,
+        path: String,
+    ) -> ApplicationResult<SftpDirectorySummary> {
+        self.browse_local_directory(path.into()).await
+    }
+
+    pub(crate) async fn browse_remote_entries(
+        &self,
+        workspace_id: &str,
+        path: String,
+    ) -> ApplicationResult<SftpDirectorySummary> {
         self.browse_remote_directory(workspace_id, path).await
     }
 
@@ -56,7 +104,7 @@ impl SftpApplication {
         title: String,
         path: String,
     ) -> ApplicationResult<()> {
-        validation::validate_session(&self.sessions, &workspace_id, Protocol::Sftp, &ip, &title)?;
+        validation::validate_file_session(&self.sessions, &workspace_id, &ip, &title)?;
         self.change_local_directory(&workspace_id, path.into())
             .await
             .map(|_| ())
@@ -69,7 +117,7 @@ impl SftpApplication {
         title: String,
         path: String,
     ) -> ApplicationResult<()> {
-        validation::validate_session(&self.sessions, &workspace_id, Protocol::Sftp, &ip, &title)?;
+        validation::validate_file_session(&self.sessions, &workspace_id, &ip, &title)?;
         self.change_remote_directory(&workspace_id, path)
             .await
             .map(|_| ())
@@ -91,6 +139,16 @@ impl SftpApplication {
         remote_paths: Vec<String>,
     ) -> ApplicationResult<SftpTransferSummary> {
         self.download(&workspace_id, remote_paths)
+            .await
+            .map(mapping::map_transfer_summary)
+    }
+
+    pub(crate) async fn download_expanded_entry(
+        &self,
+        workspace_id: String,
+        remote_path: String,
+    ) -> ApplicationResult<SftpTransferSummary> {
+        self.download_entries(&workspace_id, vec![remote_path], true)
             .await
             .map(mapping::map_transfer_summary)
     }
@@ -118,7 +176,7 @@ impl SftpApplication {
         title: String,
         local_path: String,
     ) -> ApplicationResult<SftpWatchSummary> {
-        validation::validate_session(&self.sessions, &workspace_id, Protocol::Sftp, &ip, &title)?;
+        validation::validate_file_session(&self.sessions, &workspace_id, &ip, &title)?;
         self.listen_local_directory(&workspace_id, local_path.into())
             .await
     }
@@ -130,7 +188,7 @@ impl SftpApplication {
         title: String,
         local_path: String,
     ) -> ApplicationResult<()> {
-        validation::validate_session(&self.sessions, &workspace_id, Protocol::Sftp, &ip, &title)?;
+        validation::validate_file_session(&self.sessions, &workspace_id, &ip, &title)?;
         self.stop_listening_local_directory(&workspace_id, local_path.as_ref())
             .await
     }

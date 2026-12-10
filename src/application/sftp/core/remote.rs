@@ -11,7 +11,7 @@ use crate::{
 };
 
 use super::{SftpCommand, SftpModel};
-use crate::application::sftp::{BrowseDirectory, BrowseDirectoryEntry};
+use crate::data_context::{SftpDirectorySummary, SftpEntrySummary};
 
 pub(super) async fn run_sftp_session(
     workspace_id: String,
@@ -20,6 +20,7 @@ pub(super) async fn run_sftp_session(
     mut commands: mpsc::UnboundedReceiver<SftpCommand>,
     model: Arc<SftpModel>,
 ) -> Result<()> {
+    let protocol = profile.protocol;
     log::debug!(
         "SFTP runtime starting: workspace_id={workspace_id}, profile_id={}, host={}, port={}",
         profile.id,
@@ -33,16 +34,16 @@ pub(super) async fn run_sftp_session(
         match sftp.canonicalize(path).await {
             Ok(path) => path,
             Err(error) => {
-                log::warn!("恢复 SFTP 远程目录失败（{path}）：{error:#}，将使用默认目录");
+                log::warn!("恢复 {protocol} 远程目录失败（{path}）：{error:#}，将使用默认目录");
                 sftp.canonicalize(".")
                     .await
-                    .context("读取 SFTP 初始目录失败")?
+                    .with_context(|| format!("读取 {protocol} 初始目录失败"))?
             }
         }
     } else {
         sftp.canonicalize(".")
             .await
-            .context("读取 SFTP 初始目录失败")?
+            .with_context(|| format!("读取 {protocol} 初始目录失败"))?
     };
     log::debug!("SFTP 初始远程目录扫描开始: workspace_id={workspace_id}, path={initial_path}");
     let entries = sftp.read_directory(&initial_path).await?;
@@ -102,19 +103,21 @@ pub(super) async fn run_sftp_session(
                         let result = async {
                             let resolved_path = sftp.canonicalize(&path).await?;
                             let parent = if path.starts_with('/') { &path } else { &resolved_path };
-                            let children = sftp.read_directory(&resolved_path).await?
+                            let entries = sftp.read_directory(&resolved_path).await?
                                 .into_iter()
                                 .filter(|entry| {
-                                    entry.is_directory
-                                        && !matches!(entry.name.as_str(), "" | "." | "..")
+                                    !matches!(entry.name.as_str(), "" | "." | "..")
                                         && !entry.name.contains('/')
                                 })
-                                .map(|entry| BrowseDirectoryEntry {
+                                .map(|entry| SftpEntrySummary {
                                     path: join_remote_path(parent, &entry.name),
                                     name: entry.name,
+                                    is_directory: entry.is_directory,
+                                    size: entry.size,
+                                    modified_at: entry.modified_at.map(u64::from),
                                 })
                                 .collect();
-                            Ok::<_, anyhow::Error>(BrowseDirectory { path: resolved_path, children })
+                            Ok::<_, anyhow::Error>(SftpDirectorySummary { path: resolved_path, entries, ..Default::default() })
                         }.await;
                         let _ = complete.send(result.map_err(|error| format!("{error:#}")));
                     }
@@ -269,12 +272,28 @@ async fn run_upload(
     complete: Option<oneshot::Sender<bool>>,
 ) {
     let _target_lock = target_lock.lock().await;
+    let Some(ignore_rules) = model.transfer_ignore_rules(transfer_id) else {
+        return;
+    };
+    if ignore_rules.ignores_upload(&local_path) {
+        let status = if model.is_cancelled(transfer_id) {
+            "已取消"
+        } else {
+            "已忽略"
+        };
+        model.update_transfer(transfer_id, 0., 0, 0, status);
+        if let Some(complete) = complete {
+            let _ = complete.send(false);
+        }
+        return;
+    }
     let progress_model = model.clone();
     let cancel_model = model.clone();
     let result = sftp
         .upload_path(
             &local_path,
             &remote_path,
+            &ignore_rules,
             Box::new(move |transferred, total| {
                 let progress = if total == 0 {
                     1.
@@ -293,7 +312,7 @@ async fn run_upload(
             if model.is_cancelled(transfer_id) {
                 model.update_transfer(transfer_id, 0., 0, 0, "已取消");
             } else {
-                let status = if outcome.transferred_files == 0 && outcome.unchanged_entries > 0 {
+                let status = if outcome.is_unchanged() {
                     "未修改"
                 } else {
                     "已完成"
@@ -362,6 +381,19 @@ async fn run_download(
     complete: oneshot::Sender<bool>,
 ) {
     let _target_lock = target_lock.lock().await;
+    let Some(ignore_rules) = model.transfer_ignore_rules(transfer_id) else {
+        return;
+    };
+    if ignore_rules.ignores_download(&remote_path) {
+        let status = if model.is_cancelled(transfer_id) {
+            "已取消"
+        } else {
+            "已忽略"
+        };
+        model.update_transfer(transfer_id, 0., 0, 0, status);
+        let _ = complete.send(false);
+        return;
+    }
     let progress_model = model.clone();
     let cancel_model = model.clone();
     let result = sftp
@@ -369,6 +401,7 @@ async fn run_download(
             &remote_path,
             &local_path,
             is_directory,
+            &ignore_rules,
             Box::new(move |transferred, total| {
                 let progress = if total == 0 {
                     1.
@@ -386,7 +419,7 @@ async fn run_download(
     } else {
         match result {
             Ok(outcome) => {
-                let status = if outcome.transferred_files == 0 && outcome.unchanged_entries > 0 {
+                let status = if outcome.is_unchanged() {
                     "未修改"
                 } else {
                     "已完成"
@@ -398,7 +431,8 @@ async fn run_download(
                     outcome.total_size,
                     status,
                 );
-                refresh_local_directory = outcome.transferred_files > 0;
+                refresh_local_directory =
+                    outcome.transferred_files > 0 || outcome.created_directories > 0;
                 log::debug!(
                     "SFTP 下载结果: transfer_id={transfer_id}, transferred_files={}, skipped_files={}, unchanged_entries={}, transferred_bytes={}",
                     outcome.transferred_files,

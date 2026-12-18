@@ -16,13 +16,17 @@ mod keyboard {
             let Some(workspace_id) = self.selected_workspace_id.clone() else {
                 return;
             };
+            if self.handle_command_menu_key(&event.keystroke, cx) {
+                cx.stop_propagation();
+                return;
+            }
             let terminal_model = self.model(&workspace_id);
             let application_cursor = terminal_model
                 .as_ref()
                 .is_some_and(|model| model.read().frame.application_cursor);
             if let Some(bytes) = encode_keystroke(&event.keystroke, application_cursor) {
-                let scroll_to_bottom = event.keystroke.key == "enter";
-                self.send_input_with_context(&workspace_id, bytes, scroll_to_bottom, cx);
+                self.dismiss_command_menu(cx);
+                self.queue_input(&workspace_id, bytes, None);
                 cx.stop_propagation();
             }
         }
@@ -33,7 +37,14 @@ mod keyboard {
             _: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            self.send_action_input(b"\t", cx);
+            if let Some(index) = self
+                .active_command_menu()
+                .map(|menu| menu.selected.unwrap_or(0))
+                && self.accept_command_history(index, cx)
+            {
+                return;
+            }
+            self.send_action_input(b"\t");
         }
 
         pub(in crate::gui::main_window::content_area::ssh) fn paste_terminal(
@@ -45,37 +56,31 @@ mod keyboard {
             let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
                 return;
             };
-            self.send_action_input(text.as_bytes(), cx);
+            self.dismiss_command_menu(cx);
+            self.send_action_input(text.as_bytes());
             cx.stop_propagation();
         }
 
-        fn send_action_input(&self, bytes: &[u8], cx: &mut Context<Self>) {
+        fn send_action_input(&self, bytes: &[u8]) {
             let Some(workspace_id) = self.selected_workspace_id.as_deref() else {
                 return;
             };
-            self.send_input_with_context(workspace_id, bytes.to_vec(), false, cx);
+            self.queue_input(workspace_id, bytes.to_vec(), None);
         }
 
-        fn send_input_with_context(
+        pub(in crate::gui::main_window::content_area::ssh) fn queue_input(
             &self,
             workspace_id: &str,
             input: Vec<u8>,
-            scroll_to_bottom: bool,
-            cx: &mut Context<Self>,
+            completion: Option<std::sync::Arc<str>>,
         ) {
-            let application = crate::application::APPLICATION.clone();
-            let workspace_id = workspace_id.to_owned();
-            cx.spawn(async move |_this, _cx| {
-                if scroll_to_bottom
-                    && let Err(error) = application.ssh.scroll_to(&workspace_id, 0).await
-                {
-                    log::debug!("回车时滚动 SSH 终端到底部失败: {error}");
-                }
-                if let Err(error) = application.ssh.send_input(&workspace_id, input).await {
-                    log::debug!("发送 SSH 输入失败: {error}");
-                }
-            })
-            .detach();
+            if let Err(error) = crate::application::APPLICATION.ssh.queue_user_input(
+                workspace_id,
+                input,
+                completion,
+            ) {
+                log::debug!("发送 SSH 输入失败: {error}");
+            }
         }
     }
 
@@ -323,6 +328,14 @@ mod selection {
     }
 
     impl TerminalView {
+        pub(in crate::gui::main_window::content_area::ssh) fn search_selection(
+            &self,
+        ) -> Option<String> {
+            let selection = self.selection.as_ref()?;
+            let text = selected_text(&selection.frame, selection);
+            (!text.trim().is_empty()).then_some(text)
+        }
+
         pub(in crate::gui::main_window::content_area::ssh) fn copy_terminal(
             &mut self,
             _: &CopyTerminal,

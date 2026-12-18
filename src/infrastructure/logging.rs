@@ -40,7 +40,11 @@ pub(crate) fn initialize(log_dir: impl AsRef<Path>, date_format: &str) -> [Worke
         .unwrap_or(tracing::level_filters::LevelFilter::INFO);
     let targets = Targets::new()
         .with_default(tracing::Level::WARN)
-        .with_target("gpui_remote", tracing_level);
+        .with_target("gpui_remote", tracing_level)
+        .with_target(
+            "gpui_remote::data_context::terminal::buffer",
+            tracing::Level::DEBUG,
+        );
     let tracing_layer = tracing_subscriber::fmt::layer()
         .with_ansi(false)
         .with_timer(LocalTime)
@@ -72,8 +76,17 @@ pub(crate) fn initialize(log_dir: impl AsRef<Path>, date_format: &str) -> [Worke
         })
         .level(log::LevelFilter::Warn)
         .level_for("gpui_remote", application_level)
+        .level_for("gpui_remote::application::lan_sync", log::LevelFilter::Debug)
         .level_for("gpui_remote::terminal_pty", log::LevelFilter::Debug)
+        .level_for(
+            "gpui_remote::data_context::terminal::buffer",
+            log::LevelFilter::Debug,
+        )
         .level_for("gpui_remote::infrastructure::ftp", log::LevelFilter::Debug)
+        .level_for(
+            "gpui_remote::application::sftp::core::remote",
+            log::LevelFilter::Debug,
+        )
         .level_for(
             "gpui_remote::infrastructure::storage::repository::session_repository",
             log::LevelFilter::Debug,

@@ -1,6 +1,8 @@
 use gpui_kit::component::ActiveTheme;
 
+mod command_history;
 mod highlight;
+mod search;
 
 mod terminal_render {
     use std::{cell::Cell, rc::Rc, sync::Arc};
@@ -15,7 +17,7 @@ mod terminal_render {
     };
 
     use super::super::{
-        CopyTerminal, TERMINAL_FONT_FAMILY, TERMINAL_TEXT_LEFT_PADDING,
+        CopyTerminal, FindTerminalSelection, TERMINAL_FONT_FAMILY, TERMINAL_TEXT_LEFT_PADDING,
         TERMINAL_TEXT_RIGHT_PADDING, TerminalView,
         internal::{TerminalPoint, buffer_row, nearest_character_column, selected_fragments},
     };
@@ -64,11 +66,17 @@ mod terminal_render {
             workspace_id: String,
             frame: Arc<TerminalFrame>,
             cell_width: Pixels,
+            window: &Window,
             cx: &mut Context<Self>,
         ) -> impl IntoElement {
             let colors = cx.theme().colors;
             let gutter_border = colors.border;
             let terminal_cursor_color = colors.caret;
+            let command_menu = self
+                .focus
+                .is_focused(window)
+                .then(|| self.render_command_menu(&frame, cell_width, cx))
+                .flatten();
             let selection_canvas = colors.background.blend(colors.selection);
             let text_palette = TerminalTextPalette {
                 foreground: colors.foreground,
@@ -93,7 +101,13 @@ mod terminal_render {
             let resize_workspace_id = workspace_id.clone();
             let menu_workspace_id = workspace_id.clone();
             let right_click_workspace_id = workspace_id.clone();
+            let menu_focus = self.focus.clone();
             let highlights = frame_highlights(&frame);
+            let search = self
+                .search
+                .as_ref()
+                .map(|search| (search.results.clone(), search.active));
+            let search_color = colors.warning;
             let font_size = px(f32::from(self.font_size));
             let line_height = px(self.line_height());
             let terminal_list = list(self.list_state.clone(), move |index, _, _| {
@@ -109,6 +123,23 @@ mod terminal_render {
                     selected_fragments(&line, buffer_row(&frame, index), active_selection);
                 let highlights = highlights.get(index).map_or(&[][..], Vec::as_slice);
                 let cursor = frame.cursor.filter(|cursor| cursor.row == index);
+                let search_marks = search
+                    .as_ref()
+                    .and_then(|(results, active)| {
+                        if results.alternate != frame.alternate_screen {
+                            return None;
+                        }
+                        let row = frame.first_row_number + index as u64;
+                        Some(super::search::render_search_matches(
+                            results,
+                            *active,
+                            row,
+                            &line,
+                            cell_width,
+                            search_color,
+                        ))
+                    })
+                    .unwrap_or_default();
                 let text_bounds = Rc::new(Cell::new(Bounds::<Pixels>::default()));
                 let text_bounds_writer = text_bounds.clone();
                 let select_bounds = text_bounds.clone();
@@ -179,6 +210,7 @@ mod terminal_render {
                             .overflow_hidden()
                             .on_prepaint(move |bounds, _, _| text_bounds_writer.set(bounds))
                             .child(render_terminal_text(fragments, highlights, &text_palette))
+                            .children(search_marks)
                             .when_some(cursor, |this, cursor| {
                                 this.child(render_terminal_cursor(
                                     cursor,
@@ -227,6 +259,7 @@ mod terminal_render {
                 )
                 .child(self.render_scrollbar(cx))
                 .child(capture_terminal_zoom())
+                .children(command_menu)
                 .on_mouse_down(MouseButton::Right, move |event, _, _| {
                     let _span = tracing::debug_span!("terminal_context_menu_mouse_down",
                         workspace_id = %right_click_workspace_id,
@@ -243,7 +276,9 @@ mod terminal_render {
                     .entered();
                     tracing::debug!("terminal_context_menu_build_started");
                     let menu = if can_copy {
-                        menu.menu("复制", Box::new(CopyTerminal))
+                        menu.action_context(menu_focus.clone())
+                            .menu("复制", Box::new(CopyTerminal))
+                            .menu("搜索所选内容", Box::new(FindTerminalSelection))
                     } else {
                         menu
                     };
@@ -477,6 +512,13 @@ impl TerminalView {
                 terminal.message.clone(),
             )
         };
+        self.sync_command_menu(
+            (status == TerminalStatus::Connected
+                && frame.display_offset == 0
+                && frame.cursor.is_some())
+            .then_some(frame.command_suggestions.as_ref())
+            .flatten(),
+        );
         if self.focus_pending && status != TerminalStatus::Failed {
             self.focus_pending = false;
             let focus = self.focus.clone();
@@ -486,6 +528,14 @@ impl TerminalView {
         }
         self.scroll_handle.sync(&frame);
         self.sync_list(&workspace_id, frame.lines.len().max(1));
+        if status != TerminalStatus::Failed {
+            self.refresh_search(
+                &workspace_id,
+                terminal_model.mcp_snapshot_version(),
+                &frame,
+                cx,
+            );
+        }
         let cell_width = terminal_cell_width(window, f32::from(self.font_size));
         let line_height = self.line_height();
 
@@ -495,14 +545,16 @@ impl TerminalView {
         let content = if status == TerminalStatus::Failed {
             render_connection_error(message, cx).into_any_element()
         } else {
-            self.render_terminal_list(workspace_id, frame, cell_width, cx)
+            self.render_terminal_list(workspace_id, frame, cell_width, window, cx)
                 .into_any_element()
         };
-        v_flex()
+        let terminal = v_flex()
             .id("ssh-terminal")
             .role(Role::Terminal)
             .aria_label("SSH 终端")
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .key_context(TERMINAL_KEY_CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::send_tab))
@@ -531,7 +583,19 @@ impl TerminalView {
             })
             .bg(crate::gui::main_window::content_area::ui::workspace_background(cx))
             .text_color(cx.theme().colors.foreground)
-            .child(content)
+            .child(content);
+        v_flex()
+            .id("ssh-terminal-workspace")
+            .size_full()
+            .key_context(TERMINAL_WORKSPACE_KEY_CONTEXT)
+            .on_action(cx.listener(Self::find_terminal))
+            .on_action(cx.listener(Self::find_terminal_selection))
+            .children(
+                (status != TerminalStatus::Failed)
+                    .then(|| self.render_search(cx))
+                    .flatten(),
+            )
+            .child(terminal)
             .into_any_element()
     }
 

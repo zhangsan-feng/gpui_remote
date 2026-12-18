@@ -3,24 +3,36 @@ use std::time::{Duration, Instant};
 
 use crate::application::mcp::McpSettings;
 
-use super::ServicesOperationWindow;
+use super::{ServiceOperation, ServicesOperationWindow};
 
-const MIN_RESTART_FEEDBACK_DURATION: Duration = Duration::from_millis(500);
+const MIN_OPERATION_FEEDBACK_DURATION: Duration = Duration::from_millis(500);
 
-pub(super) async fn keep_restart_feedback_visible_since(started_at: Instant) {
-    let remaining = MIN_RESTART_FEEDBACK_DURATION.saturating_sub(started_at.elapsed());
+pub(super) async fn keep_operation_feedback_visible_since(started_at: Instant) {
+    let remaining = MIN_OPERATION_FEEDBACK_DURATION.saturating_sub(started_at.elapsed());
     tokio::time::sleep(remaining).await;
 }
 
 impl ServicesOperationWindow {
+    pub(super) fn operation_for_apply(
+        current_enabled: bool,
+        target_enabled: bool,
+    ) -> ServiceOperation {
+        match (current_enabled, target_enabled) {
+            (false, false) => ServiceOperation::SavingConfig,
+            (true, true) => ServiceOperation::Restarting,
+            (false, true) => ServiceOperation::Starting,
+            (true, false) => ServiceOperation::Stopping,
+        }
+    }
+
     pub(super) fn set_mcp_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if !self.mcp_busy && self.mcp_enabled != enabled {
+        if self.mcp_operation.is_none() && self.mcp_enabled != enabled {
             self.apply_mcp_settings_for_enabled(enabled, cx);
         }
     }
 
     pub(super) fn set_mcp_token_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if !self.mcp_busy && self.mcp_token_enabled != enabled {
+        if self.mcp_operation.is_none() && self.mcp_token_enabled != enabled {
             self.mcp_token_enabled = enabled;
             self.mcp_error = None;
             cx.notify();
@@ -111,7 +123,7 @@ impl ServicesOperationWindow {
     }
 
     fn apply_mcp_settings_for_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.mcp_busy {
+        if self.mcp_operation.is_some() {
             return;
         }
         let port = self.mcp_port.read(cx).value().trim().parse::<u16>();
@@ -141,8 +153,8 @@ impl ServicesOperationWindow {
             token,
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
-        let restart_started_at = Instant::now();
-        self.mcp_busy = true;
+        let operation_started_at = Instant::now();
+        self.mcp_operation = Some(Self::operation_for_apply(self.mcp_enabled, enabled));
         self.mcp_error = None;
         cx.notify();
 
@@ -151,9 +163,9 @@ impl ServicesOperationWindow {
                 application.mcp.update_settings(settings).await
             })
             .await;
-            keep_restart_feedback_visible_since(restart_started_at).await;
+            keep_operation_feedback_visible_since(operation_started_at).await;
             let _ = this.update(cx, |this, cx| {
-                this.mcp_busy = false;
+                this.mcp_operation = None;
                 match result {
                     Ok(settings) => {
                         this.mcp_enabled = settings.enabled;

@@ -1,9 +1,9 @@
 use super::{
-    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteGroup, DeleteSession, DraggedSession,
-    EditSession, MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent, SessionDropTarget,
-    tree::SidebarRow,
+    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteGroup, DeleteSession, DragSource,
+    DraggedSidebarItem, EditSession, MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent,
+    SessionDropTarget, tree::SidebarRow,
 };
-use crate::domain::session::{ConnectionProtocol, SessionGroup};
+use crate::domain::session::{ConnectionProtocol, SessionGroup, SessionGroupPlacement};
 use crate::gui::component::session_tree::indent;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::Input;
@@ -18,6 +18,11 @@ impl SessionComponent {
         let component_colors = cx.theme().colors;
         let ui_colors = cx.theme().colors;
         let rows = self.visible_rows(cx);
+        let dragging_group = matches!(self.drag_source, Some(DragSource::Group(_)));
+        let root_drop_active = self.drop_target
+            == Some(SessionDropTarget::Group(SessionGroupPlacement::Inside(
+                None,
+            )));
         let session_content = if self.sessions.is_empty() && self.groups.is_empty() {
             v_flex()
                 .flex_1()
@@ -79,12 +84,32 @@ impl SessionComponent {
                                 self.session_row(session, depth, cx)
                             }
                         }))
-                        .child(div().h(px(12.)).w_full().flex_shrink_0().when(
-                            self.drop_target == Some(SessionDropTarget::Ungrouped),
-                            |target| {
-                                target.child(div().h(px(3.)).w_full().bg(component_colors.primary))
-                            },
-                        )),
+                        .child(
+                            div()
+                                .h(if dragging_group { px(32.) } else { px(12.) })
+                                .w_full()
+                                .flex_shrink_0()
+                                .when(
+                                    self.drop_target == Some(SessionDropTarget::Ungrouped),
+                                    |row| {
+                                        row.child(
+                                            div().h(px(3.)).w_full().bg(component_colors.primary),
+                                        )
+                                    },
+                                )
+                                .when(dragging_group, |row| {
+                                    row.flex()
+                                        .items_center()
+                                        .px_3()
+                                        .text_xs()
+                                        .text_color(component_colors.muted_foreground)
+                                        .when(root_drop_active, |row| {
+                                            row.bg(component_colors.primary.opacity(0.16))
+                                                .text_color(component_colors.primary)
+                                        })
+                                        .child("拖到这里移至顶层末尾")
+                                }),
+                        ),
                 )
                 .child(Scrollbar::vertical(&self.scroll).viewport_from_layout())
                 .into_any_element()
@@ -101,16 +126,23 @@ impl SessionComponent {
             .on_action(cx.listener(Self::delete_group))
             .on_action(cx.listener(Self::delete_session))
             .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<DraggedSession>, _, cx| {
+                cx.listener(|this, event: &DragMoveEvent<DraggedSidebarItem>, _, cx| {
                     if !event.bounds.contains(&event.event.position)
                         || !this.scroll.bounds().contains(&event.event.position)
                     {
                         this.set_drop_target(None, cx);
                     } else if event.drag(cx).owner == cx.entity_id() {
-                        let target =
-                            this.trailing_drop_target(&event.drag(cx).id, event.event.position, cx);
+                        let target = this.trailing_drop_target(
+                            &event.drag(cx).source,
+                            event.event.position,
+                            cx,
+                        );
                         if target.is_some()
                             || this.drop_target == Some(SessionDropTarget::Ungrouped)
+                            || this.drop_target
+                                == Some(SessionDropTarget::Group(SessionGroupPlacement::Inside(
+                                    None,
+                                )))
                         {
                             this.set_drop_target(target, cx);
                         }
@@ -207,7 +239,15 @@ impl SessionComponent {
     fn drop_surface(
         &self,
         target_id: String,
-        finish_drag: impl Fn(&mut Self, &str, &mut Window, &mut Context<Self>) + Copy + 'static,
+        finish_drag: impl Fn(
+            &mut Self,
+            &str,
+            Point<Pixels>,
+            Bounds<Pixels>,
+            &mut Window,
+            &mut Context<Self>,
+        ) + Copy
+        + 'static,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let owner = cx.entity();
@@ -230,7 +270,9 @@ impl SessionComponent {
                         && event.button == MouseButton::Left
                         && bounds.contains(&event.position)
                     {
-                        owner.update(cx, |this, cx| finish_drag(this, &target_id, window, cx));
+                        owner.update(cx, |this, cx| {
+                            finish_drag(this, &target_id, event.position, raw_bounds, window, cx)
+                        });
                     }
                 });
             },
@@ -250,9 +292,29 @@ impl SessionComponent {
         let id = group.id.clone();
         let click_id = id.clone();
         let hover_id = id.clone();
+        let drop_id = id.clone();
         let menu_id = id.clone();
         let sidebar = cx.entity();
+        let drag_owner = sidebar.clone();
         let colors = cx.theme().colors;
+        let nested_drop = matches!(
+            &self.drop_target,
+            Some(SessionDropTarget::Group(SessionGroupPlacement::Inside(Some(target)))) if target == &id
+        );
+        let drop_side = match &self.drop_target {
+            Some(SessionDropTarget::Group(SessionGroupPlacement::Beside { id: target, after }))
+                if target == &id =>
+            {
+                Some(*after)
+            }
+            _ => None,
+        };
+        let drag = DraggedSidebarItem {
+            owner: cx.entity_id(),
+            source: DragSource::Group(id.clone()),
+            name: group.name.clone(),
+            subtitle: None,
+        };
         h_flex()
             .id(format!("session-group-{id}"))
             .relative()
@@ -263,28 +325,55 @@ impl SessionComponent {
             .pl(indent(depth))
             .pr_3()
             .gap_2()
-            .cursor_pointer()
+            .cursor_grab()
             .hover(move |style| style.bg(colors.list_hover))
-            .can_drop(move |drag, _, cx| {
-                drag.downcast_ref::<DraggedSession>().is_some_and(|drag| {
-                    drag.owner == sidebar.entity_id()
-                        && sidebar
-                            .read(cx)
-                            .can_drop_in_group(&drag.id, Some(&hover_id))
-                })
+            .when(nested_drop, |row| {
+                row.bg(colors.primary.opacity(0.16))
+                    .hover(move |style| style.bg(colors.primary.opacity(0.16)))
             })
-            .drag_over::<DraggedSession>(move |style, _, _, _| {
+            .when_some(drop_side, |row, after| {
+                row.child(
+                    div()
+                        .absolute()
+                        .left(indent(depth))
+                        .right_0()
+                        .h(px(3.))
+                        .bg(colors.primary)
+                        .when(after, |line| line.bottom_0())
+                        .when(!after, |line| line.top_0()),
+                )
+            })
+            .can_drop(move |drag, _, cx| {
+                drag.downcast_ref::<DraggedSidebarItem>()
+                    .is_some_and(|drag| {
+                        drag.owner == sidebar.entity_id()
+                            && matches!(&drag.source, DragSource::Session(id)
+                            if sidebar.read(cx).can_drop_in_group(id, Some(&drop_id)))
+                    })
+            })
+            .drag_over::<DraggedSidebarItem>(move |style, _, _, _| {
                 style.bg(colors.primary.opacity(0.16))
             })
-            .on_drag_move(
-                cx.listener(|this, event: &DragMoveEvent<DraggedSession>, _, cx| {
-                    if event.drag(cx).owner == cx.entity_id()
-                        && event.bounds.contains(&event.event.position)
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<DraggedSidebarItem>, _, cx| {
+                    let drag = event.drag(cx);
+                    let position = event.event.position;
+                    if drag.owner == cx.entity_id()
+                        && event
+                            .bounds
+                            .intersect(&this.scroll.bounds())
+                            .contains(&position)
                     {
-                        this.set_drop_target(None, cx);
+                        let target = match &drag.source {
+                            DragSource::Group(from) => this
+                                .group_placement_at(from, &hover_id, position, event.bounds)
+                                .map(SessionDropTarget::Group),
+                            DragSource::Session(_) => None,
+                        };
+                        this.set_drop_target(target, cx);
                     }
-                }),
-            )
+                },
+            ))
             .child(
                 Icon::new(if expanded {
                     IconName::ChevronDown
@@ -310,16 +399,16 @@ impl SessionComponent {
                     .child(group.name.clone()),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.collapsed_groups.remove(&click_id) {
-                    this.collapsed_groups.insert(click_id.clone());
-                }
-                cx.notify();
+                this.toggle_group(&click_id, cx);
             }))
-            .child(self.drop_surface(
-                id,
-                |this, id, window, cx| this.finish_drag_on_group(Some(id), window, cx),
-                cx,
-            ))
+            .on_drag(drag, move |drag, _, _, cx| {
+                drag_owner.update(cx, |this, cx| {
+                    this.drag_source = Some(drag.source.clone());
+                    cx.notify();
+                });
+                cx.new(|_| drag.clone())
+            })
+            .child(self.drop_surface(id, Self::finish_drag_on_group, cx))
             .context_menu(move |menu, _, _| {
                 menu.menu_with_icon(
                     "重命名",
@@ -359,11 +448,14 @@ impl SessionComponent {
         let protocol = session.connection_protocol;
         let configured = session.ssh_tunnel_configured;
         let active = session.ssh_tunnel_active;
-        let drag = DraggedSession {
+        let drag = DraggedSidebarItem {
             owner: cx.entity_id(),
-            id: session.id.clone(),
+            source: DragSource::Session(session.id.clone()),
             name: display_name.clone(),
-            subtitle: format!("{}@{}:{}", session.username, session.host, session.port),
+            subtitle: Some(format!(
+                "{}@{}:{}",
+                session.username, session.host, session.port
+            )),
         };
         h_flex()
             .id(format!("session-row-{}", session.id))
@@ -441,30 +533,37 @@ impl SessionComponent {
                         .when(!after, |line| line.top_0()),
                 )
             })
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<DraggedSession>, _, cx| {
+            .on_drag_move(cx.listener(
+                move |this, event: &DragMoveEvent<DraggedSidebarItem>, _, cx| {
                     let drag = event.drag(cx);
                     if drag.owner == cx.entity_id() && event.bounds.contains(&event.event.position)
                     {
-                        let from_id = drag.id.clone();
-                        this.set_drop_target_for(&from_id, &hover_id, cx);
+                        let target = match &drag.source {
+                            DragSource::Session(id) => this.reorder_drop_target(id, &hover_id),
+                            DragSource::Group(_) => None,
+                        };
+                        this.set_drop_target(target, cx);
                     }
-                }),
-            )
+                },
+            ))
             .on_drag(drag, move |drag, offset, window, cx| {
                 log::debug!(
-                    "session_drag_start source={} position={:?} offset={offset:?} scale={}",
-                    drag.id,
+                    "session_drag_start source={:?} position={:?} offset={offset:?} scale={}",
+                    drag.source,
                     window.mouse_position(),
                     window.scale_factor()
                 );
                 drag_owner.update(cx, |this, cx| {
-                    this.drag_source = Some(drag.id.clone());
+                    this.drag_source = Some(drag.source.clone());
                     cx.notify();
                 });
                 cx.new(|_| drag.clone())
             })
-            .child(self.drop_surface(session.id.clone(), Self::finish_drag_on, cx))
+            .child(self.drop_surface(
+                session.id.clone(),
+                |this, id, _, _, window, cx| this.finish_drag_on(id, window, cx),
+                cx,
+            ))
             .context_menu(move |menu, _, _| {
                 let session_id = menu_id.clone();
                 let menu = match Some((protocol, configured, active)) {
@@ -531,10 +630,14 @@ impl SessionComponent {
     }
 }
 
-impl DraggedSession {
+impl DraggedSidebarItem {
     pub(super) fn render_preview(&self, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
-            .h(px(58.))
+            .h(if self.subtitle.is_some() {
+                px(58.)
+            } else {
+                px(38.)
+            })
             .px_3()
             .gap_3()
             .rounded_lg()
@@ -552,7 +655,10 @@ impl DraggedSession {
                     .justify_center()
                     .bg(cx.theme().sidebar_accent)
                     .text_color(cx.theme().sidebar_accent_foreground)
-                    .child(IconName::SquareTerminal),
+                    .child(match self.source {
+                        DragSource::Session(_) => IconName::SquareTerminal,
+                        DragSource::Group(_) => IconName::Folder,
+                    }),
             )
             .child(
                 v_flex()
@@ -564,12 +670,14 @@ impl DraggedSession {
                             .text_color(cx.theme().colors.foreground)
                             .child(self.name.clone()),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(self.subtitle.clone()),
-                    ),
+                    .when_some(self.subtitle.clone(), |content, subtitle| {
+                        content.child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(subtitle),
+                        )
+                    }),
             )
             .into_any_element()
     }

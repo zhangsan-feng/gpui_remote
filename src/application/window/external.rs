@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::{domain::window::MainWindowSettings, infrastructure::INFRASTRUCTURE};
 
 use super::{WindowApplication, core::normalize};
@@ -12,12 +14,21 @@ impl WindowApplication {
                 MainWindowSettings::default()
             });
         let settings = normalize(settings);
+        let collapsed_session_groups = INFRASTRUCTURE
+            .load_collapsed_session_groups()
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!("读取侧栏文件夹状态失败: {error}");
+                BTreeSet::new()
+            });
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.settings = settings;
         state.dirty = false;
+        state.collapsed_session_groups = collapsed_session_groups;
+        state.sidebar_dirty = false;
     }
 
     pub(crate) fn settings(&self) -> MainWindowSettings {
@@ -39,6 +50,31 @@ impl WindowApplication {
         state.dirty = true;
     }
 
+    pub(crate) fn collapsed_session_groups(&self) -> BTreeSet<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .collapsed_session_groups
+            .clone()
+    }
+
+    pub(crate) fn record_collapsed_session_groups(&self, groups: &BTreeSet<String>) -> bool {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if &state.collapsed_session_groups == groups {
+            return false;
+        }
+        state.collapsed_session_groups.clone_from(groups);
+        state.sidebar_dirty = true;
+        true
+    }
+
+    pub(crate) async fn save_sidebar_settings(&self) -> Result<(), String> {
+        self.flush_sidebar_settings().await
+    }
+
     pub(crate) async fn replace_settings(
         &self,
         settings: MainWindowSettings,
@@ -55,6 +91,9 @@ impl WindowApplication {
     }
 
     pub(crate) async fn shutdown(&self) {
+        if let Err(error) = self.flush_sidebar_settings().await {
+            tracing::warn!("退出前保存侧栏文件夹状态失败: {error}");
+        }
         let pending = {
             let mut state = self
                 .state

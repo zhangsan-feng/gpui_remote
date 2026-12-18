@@ -99,6 +99,8 @@ pub struct SyncedSessionGroup {
     pub parent_id: Option<String>,
     #[serde(default)]
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sidebar_position: Option<i64>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

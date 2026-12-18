@@ -14,10 +14,8 @@ use crate::{
 };
 
 use super::{
-    network_config::{
-        ensure_uuid_network_configs_table, ensure_valid_uuid, read_configs_strict,
-    },
-    session_repository::SessionStorageRepository,
+    network_config::{ensure_uuid_network_configs_table, ensure_valid_uuid, read_configs_strict},
+    session_repository::{SessionStorageRepository, group_parent_would_cycle},
 };
 
 pub(crate) struct SqliteSyncSnapshot {
@@ -130,7 +128,7 @@ impl SessionStorageRepository {
 
         let groups = {
             let mut stmt = transaction.prepare(
-                "SELECT id, name, parent_id, updated_at FROM session_groups ORDER BY rowid ASC",
+                "SELECT id, name, parent_id, updated_at, sidebar_position FROM session_groups ORDER BY rowid ASC",
             )?;
             stmt.query_map([], |row| {
                 Ok(SyncedSessionGroup {
@@ -138,6 +136,7 @@ impl SessionStorageRepository {
                     name: row.get(1)?,
                     parent_id: row.get(2)?,
                     updated_at: row.get(3)?,
+                    sidebar_position: row.get(4)?,
                 })
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?
@@ -375,10 +374,16 @@ impl SessionStorageRepository {
                         params![mapped_parent, incoming.name, target_id],
                         |row| row.get(0),
                     )?;
-                    if !conflict {
+                    let would_cycle = match mapped_parent.as_deref() {
+                        Some(parent) => group_parent_would_cycle(&transaction, &target_id, parent)?,
+                        None => false,
+                    };
+                    if !conflict && !would_cycle {
                         transaction.execute(
-                            "UPDATE session_groups SET name = ?2, parent_id = ?3, updated_at = ?4 WHERE id = ?1",
-                            params![target_id, incoming.name, mapped_parent, incoming.updated_at],
+                            "UPDATE session_groups SET name = ?2, parent_id = ?3, updated_at = ?4,
+                                sidebar_position = COALESCE(?5, CASE WHEN parent_id IS ?3 THEN sidebar_position END)
+                             WHERE id = ?1",
+                            params![target_id, incoming.name, mapped_parent, incoming.updated_at, incoming.sidebar_position],
                         )?;
                         stats.groups_updated += 1;
                     }
@@ -403,9 +408,9 @@ impl SessionStorageRepository {
                         incoming.updated_at.clone()
                     };
                     transaction.execute(
-                        "INSERT INTO session_groups (id, name, parent_id, updated_at)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![target_id, incoming.name, mapped_parent, updated_at],
+                        "INSERT INTO session_groups (id, name, parent_id, updated_at, sidebar_position)
+                         VALUES (?1, ?2, ?3, ?4, ?5)",
+                        params![target_id, incoming.name, mapped_parent, updated_at, incoming.sidebar_position],
                     )?;
                     group_id_remap.insert(original_id, target_id);
                     stats.groups_added += 1;

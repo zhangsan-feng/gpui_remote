@@ -19,13 +19,9 @@ impl ServicesOperationWindow {
             .http_proxy_error
             .clone()
             .filter(|error| status_error.as_ref() != Some(error));
-        let status_label = if self.http_proxy_busy {
-            "重启中…"
-        } else if status.running {
-            "运行中"
-        } else {
-            "已停止"
-        };
+        let busy = self.http_proxy_operation.is_some();
+        let status_label = Self::service_status_operation_label(self.http_proxy_operation)
+            .unwrap_or(if status.running { "运行中" } else { "已停止" });
 
         v_flex()
             .gap_5()
@@ -67,14 +63,12 @@ impl ServicesOperationWindow {
                                 Button::new("toggle-http-proxy")
                                     .when(self.http_proxy_enabled, |button| button.primary())
                                     .when(!self.http_proxy_enabled, |button| button.outline())
-                                    .label(if self.http_proxy_busy {
-                                        "重启中…"
-                                    } else if self.http_proxy_enabled {
-                                        "已启用"
-                                    } else {
-                                        "已关闭"
-                                    })
-                                    .disabled(self.http_proxy_loading || self.http_proxy_busy)
+                                    .label(Self::toggle_button_label(
+                                        self.http_proxy_loading,
+                                        self.http_proxy_operation,
+                                        self.http_proxy_enabled,
+                                    ))
+                                    .disabled(self.http_proxy_loading || busy)
                                     .on_click(cx.listener(Self::toggle_http_proxy)),
                             ),
                     )
@@ -117,14 +111,14 @@ impl ServicesOperationWindow {
                                 Button::new("generate-http-proxy-password")
                                     .outline()
                                     .label("随机生成")
-                                    .disabled(self.http_proxy_loading || self.http_proxy_busy)
+                                    .disabled(self.http_proxy_loading || busy)
                                     .on_click(cx.listener(Self::generate_http_proxy_password)),
                             )
                             .child(
                                 Button::new("copy-http-proxy-password")
                                     .outline()
                                     .label("复制")
-                                    .disabled(self.http_proxy_loading || self.http_proxy_busy)
+                                    .disabled(self.http_proxy_loading || busy)
                                     .on_click(cx.listener(Self::copy_http_proxy_password)),
                             ),
                     )
@@ -132,12 +126,11 @@ impl ServicesOperationWindow {
                         h_flex().justify_end().pt_2().child(
                             Button::new("apply-http-proxy")
                                 .primary()
-                                .label(if self.http_proxy_busy {
-                                    "重启中…"
-                                } else {
-                                    "保存并重启"
-                                })
-                                .disabled(self.http_proxy_loading || self.http_proxy_busy)
+                                .label(Self::save_button_label(
+                                    self.http_proxy_operation,
+                                    self.http_proxy_enabled,
+                                ))
+                                .disabled(self.http_proxy_loading || busy)
                                 .on_click(cx.listener(Self::apply_http_proxy)),
                         ),
                     )

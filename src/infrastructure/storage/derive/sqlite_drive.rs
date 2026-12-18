@@ -37,7 +37,8 @@ impl SqliteDrive {
                     id TEXT PRIMARY KEY NOT NULL,
                     name TEXT NOT NULL,
                     parent_id TEXT REFERENCES session_groups(id),
-                    updated_at TEXT NOT NULL DEFAULT ''
+                    updated_at TEXT NOT NULL DEFAULT '',
+                    sidebar_position INTEGER
                  );
                  CREATE UNIQUE INDEX IF NOT EXISTS session_groups_sibling_name_idx
                     ON session_groups(COALESCE(parent_id, ''), name COLLATE NOCASE);
@@ -143,6 +144,19 @@ impl SqliteDrive {
                     [],
                 )
                 .context("add session_groups updated_at column")?;
+        }
+        let has_group_position: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('session_groups') WHERE name = 'sidebar_position')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_group_position {
+            transaction
+                .execute(
+                    "ALTER TABLE session_groups ADD COLUMN sidebar_position INTEGER",
+                    [],
+                )
+                .context("add session_groups sidebar_position column")?;
         }
         transaction
             .execute(

@@ -14,13 +14,15 @@ impl ServicesOperationWindow {
     pub(super) fn ssh_server_section(&self, cx: &Context<Self>) -> Div {
         let colors = cx.theme().colors;
         let status = crate::data_context::DATA_CONTEXT.ssh_server();
-        let status_label = if self.ssh_busy {
-            "重启中…".to_owned()
-        } else if status.running {
-            format!("运行中 · {}", status.address.unwrap_or_default())
-        } else {
-            "未运行".to_owned()
-        };
+        let busy = self.ssh_operation.is_some();
+        let status_label =
+            if let Some(label) = Self::service_status_operation_label(self.ssh_operation) {
+                label.to_owned()
+            } else if status.running {
+                format!("运行中 · {}", status.address.unwrap_or_default())
+            } else {
+                "未运行".to_owned()
+            };
         v_flex()
             .gap_5()
             .child(self.section_heading(
@@ -61,16 +63,12 @@ impl ServicesOperationWindow {
                                 Button::new("toggle-ssh-server")
                                     .when(self.ssh_enabled, |button| button.primary())
                                     .when(!self.ssh_enabled, |button| button.outline())
-                                    .label(if self.ssh_loading {
-                                        "读取中…"
-                                    } else if self.ssh_busy {
-                                        "重启中…"
-                                    } else if self.ssh_enabled {
-                                        "已启用"
-                                    } else {
-                                        "已关闭"
-                                    })
-                                    .disabled(self.ssh_loading || self.ssh_busy)
+                                    .label(Self::toggle_button_label(
+                                        self.ssh_loading,
+                                        self.ssh_operation,
+                                        self.ssh_enabled,
+                                    ))
+                                    .disabled(self.ssh_loading || busy)
                                     .on_click(cx.listener(Self::toggle_ssh_enabled)),
                             ),
                     )
@@ -115,12 +113,11 @@ impl ServicesOperationWindow {
                         h_flex().justify_end().pt_2().child(
                             Button::new("apply-ssh-settings")
                                 .primary()
-                                .label(if self.ssh_busy {
-                                    "重启中…"
-                                } else {
-                                    "保存并重启"
-                                })
-                                .disabled(self.ssh_loading || self.ssh_busy)
+                                .label(Self::save_button_label(
+                                    self.ssh_operation,
+                                    self.ssh_enabled,
+                                ))
+                                .disabled(self.ssh_loading || busy)
                                 .on_click(cx.listener(Self::apply_ssh_settings)),
                         ),
                     )

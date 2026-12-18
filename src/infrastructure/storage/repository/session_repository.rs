@@ -10,14 +10,15 @@ use uuid::Uuid;
 
 use crate::{
     domain::session::{
-        ConnectionProtocol, NewSession, ProxyConfig, SessionGroup, SessionGroupTarget,
-        SessionProfile, SftpSessionState, SshReverseTunnelConfig,
+        ConnectionProtocol, NewSession, ProxyConfig, SessionGroup, SessionGroupPlacement,
+        SessionGroupTarget, SessionProfile, SftpSessionState, SshReverseTunnelConfig,
     },
     domain::sftp::{TransferIgnorePaths, TransferIgnoreRules},
     infrastructure::{security, storage::derive::sqlite_drive::SqliteDrive},
 };
 
 const SIDEBAR_ORDER: &str = "sidebar_position ASC, created_at DESC, rowid ASC";
+const GROUP_ORDER: &str = "sidebar_position ASC, name COLLATE NOCASE, id";
 
 #[derive(Clone)]
 pub struct SessionStorageRepository {
@@ -51,9 +52,9 @@ impl SessionStorageRepository {
         let transaction = drive.connection.transaction()?;
         let sessions = read_sessions_ordered(&transaction, SIDEBAR_ORDER)?;
         let groups = {
-            let mut statement = transaction.prepare(
-                "SELECT id, name, parent_id FROM session_groups ORDER BY name COLLATE NOCASE, id",
-            )?;
+            let mut statement = transaction.prepare(&format!(
+                "SELECT id, name, parent_id FROM session_groups ORDER BY {GROUP_ORDER}"
+            ))?;
             statement
                 .query_map([], |row| {
                     Ok(SessionGroup {
@@ -135,9 +136,88 @@ impl SessionStorageRepository {
         transaction.execute_batch("PRAGMA defer_foreign_keys = ON;")?;
         transaction.execute("DELETE FROM session_groups WHERE id = ?1", [id])?;
         transaction.execute(
-            "UPDATE session_groups SET parent_id = ?2 WHERE parent_id = ?1",
-            params![id, parent_id],
+            &format!(
+                "WITH positions AS MATERIALIZED (
+                    SELECT id, ROW_NUMBER() OVER (ORDER BY {GROUP_ORDER}) + (
+                        SELECT COALESCE(MAX(sidebar_position), -1)
+                        FROM session_groups WHERE parent_id IS ?2
+                    ) AS position FROM session_groups WHERE parent_id = ?1
+                )
+                UPDATE session_groups SET parent_id = ?2, sidebar_position = positions.position,
+                    updated_at = ?3 FROM positions WHERE session_groups.id = positions.id"
+            ),
+            params![id, parent_id, Utc::now().to_rfc3339()],
         )?;
+        transaction.commit()?;
+        Ok(parent_id)
+    }
+
+    pub(crate) fn place_session_group(
+        &self,
+        id: &str,
+        placement: SessionGroupPlacement,
+    ) -> Result<Option<String>> {
+        let mut drive = self.lock_drive();
+        let transaction = drive
+            .connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let name: String = transaction
+            .query_row(
+                "SELECT name FROM session_groups WHERE id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context("拖拽分组已不存在")?;
+        let (parent_id, anchor) = match placement {
+            SessionGroupPlacement::Inside(parent_id) => (parent_id, None),
+            SessionGroupPlacement::Beside { id: anchor, after } => {
+                anyhow::ensure!(id != anchor, "不能将分组移到自身旁边");
+                (
+                    session_group_parent(&transaction, &anchor)?,
+                    Some((anchor, after)),
+                )
+            }
+        };
+        if let Some(parent) = parent_id.as_deref() {
+            require_session_group(&transaction, parent)?;
+            anyhow::ensure!(
+                !group_parent_would_cycle(&transaction, id, parent)?,
+                "不能将分组移入自身或其子分组"
+            );
+        }
+        ensure_group_name_available(&transaction, parent_id.as_deref(), &name, Some(id))?;
+
+        let mut siblings = {
+            let mut statement = transaction.prepare(&format!(
+                "SELECT id FROM session_groups WHERE parent_id IS ?1 AND id != ?2 ORDER BY {GROUP_ORDER}"
+            ))?;
+            statement
+                .query_map(params![parent_id, id], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let index = match anchor {
+            Some((anchor, after)) => {
+                siblings
+                    .iter()
+                    .position(|id| *id == anchor)
+                    .context("目标分组已不存在")?
+                    + usize::from(after)
+            }
+            None => siblings.len(),
+        };
+        siblings.insert(index, id.to_owned());
+
+        let now = Utc::now().to_rfc3339();
+        {
+            let mut statement = transaction.prepare(
+                "UPDATE session_groups SET parent_id = ?2, sidebar_position = ?3, updated_at = ?4
+                 WHERE id = ?1 AND (parent_id IS NOT ?2 OR sidebar_position IS NOT ?3)",
+            )?;
+            for (position, sibling_id) in (0_i64..).zip(siblings) {
+                statement.execute(params![sibling_id, parent_id, position, now])?;
+            }
+        }
         transaction.commit()?;
         Ok(parent_id)
     }
@@ -527,6 +607,22 @@ fn session_group_parent(connection: &Connection, id: &str) -> Result<Option<Stri
         .context("分组已不存在")
 }
 
+pub(super) fn group_parent_would_cycle(
+    connection: &Connection,
+    id: &str,
+    parent: &str,
+) -> Result<bool> {
+    Ok(connection.query_row(
+        "WITH RECURSIVE ancestors(id) AS (
+            SELECT ?2 UNION
+            SELECT session_groups.parent_id FROM session_groups JOIN ancestors USING (id)
+            WHERE session_groups.parent_id IS NOT NULL
+         ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = ?1)",
+        params![id, parent],
+        |row| row.get(0),
+    )?)
+}
+
 fn insert_session_group(
     connection: &Connection,
     parent_id: Option<&str>,
@@ -539,7 +635,10 @@ fn insert_session_group(
     let id = Uuid::new_v4().to_string();
     let now = Utc::now().to_rfc3339();
     connection.execute(
-        "INSERT INTO session_groups (id, name, parent_id, updated_at) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO session_groups (id, name, parent_id, updated_at, sidebar_position)
+         VALUES (?1, ?2, ?3, ?4, (
+             SELECT COALESCE(MAX(sidebar_position), -1) + 1 FROM session_groups WHERE parent_id IS ?3
+         ))",
         params![id, name, parent_id, now],
     )?;
     Ok(id)

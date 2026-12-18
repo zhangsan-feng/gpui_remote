@@ -9,7 +9,7 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-use super::{ServicesOperationWindow, ServicesSection};
+use super::{ServiceOperation, ServicesOperationWindow, ServicesSection};
 
 impl ServicesOperationWindow {
     pub(super) fn render_view(
@@ -42,6 +42,8 @@ impl ServicesOperationWindow {
         let colors = cx.theme().colors;
         let service = cx.weak_entity();
         let token_service = cx.weak_entity();
+        let mcp_busy = self.mcp_operation.is_some();
+        let status_transition = Self::service_status_badge_label(self.mcp_operation);
         v_flex()
             .p_4()
             .gap_4()
@@ -65,8 +67,10 @@ impl ServicesOperationWindow {
                                     .child("服务状态"),
                             )
                             .child(div().text_xs().text_color(colors.muted_foreground).child(
-                                if self.mcp_busy {
-                                    "重启中…"
+                                if let Some(label) =
+                                    Self::service_status_operation_label(self.mcp_operation)
+                                {
+                                    label
                                 } else if self.mcp_enabled {
                                     "应用启动时自动运行，开关会立即启停服务"
                                 } else {
@@ -83,7 +87,7 @@ impl ServicesOperationWindow {
                                     .px_2()
                                     .py_1()
                                     .rounded_full()
-                                    .bg(if self.mcp_busy {
+                                    .bg(if status_transition.is_some() {
                                         colors.primary.opacity(0.12)
                                     } else if self.mcp_enabled {
                                         colors.success.opacity(0.12)
@@ -92,15 +96,15 @@ impl ServicesOperationWindow {
                                     })
                                     .text_xs()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if self.mcp_busy {
+                                    .text_color(if status_transition.is_some() {
                                         colors.primary
                                     } else if self.mcp_enabled {
                                         colors.success
                                     } else {
                                         colors.muted_foreground
                                     })
-                                    .child(if self.mcp_busy {
-                                        "正在重启"
+                                    .child(if let Some(label) = status_transition {
+                                        label
                                     } else if self.mcp_enabled {
                                         "运行中"
                                     } else {
@@ -110,7 +114,7 @@ impl ServicesOperationWindow {
                             .child(
                                 Switch::new("toggle-mcp-enabled")
                                     .checked(self.mcp_enabled)
-                                    .disabled(self.mcp_busy)
+                                    .disabled(mcp_busy)
                                     .accessibility_label("启用 MCP 服务")
                                     .on_click(move |enabled: &bool, _, app: &mut App| {
                                         let _ = service.update(app, |this, cx| {
@@ -172,7 +176,7 @@ impl ServicesOperationWindow {
                             .child(
                                 Switch::new("toggle-mcp-token-enabled")
                                     .checked(self.mcp_token_enabled)
-                                    .disabled(self.mcp_busy)
+                                    .disabled(mcp_busy)
                                     .accessibility_label("启用 Token 验证")
                                     .on_click(move |enabled: &bool, _, app: &mut App| {
                                         let _ = token_service.update(app, |this, cx| {
@@ -201,18 +205,17 @@ impl ServicesOperationWindow {
                             Button::new("copy-mcp-config")
                                 .outline()
                                 .label("复制 MCP 配置")
-                                .disabled(self.mcp_busy)
+                                .disabled(mcp_busy)
                                 .on_click(cx.listener(Self::copy_mcp_config)),
                         )
                         .child(
                             Button::new("apply-mcp-settings")
                                 .primary()
-                                .label(if self.mcp_busy {
-                                    "重启中…"
-                                } else {
-                                    "保存并重启服务"
-                                })
-                                .disabled(self.mcp_busy)
+                                .label(Self::save_button_label(
+                                    self.mcp_operation,
+                                    self.mcp_enabled,
+                                ))
+                                .disabled(mcp_busy)
                                 .on_click(cx.listener(Self::apply_mcp_settings)),
                         ),
                 ),
@@ -225,6 +228,61 @@ impl ServicesOperationWindow {
                         .child(error),
                 )
             })
+    }
+
+    pub(super) fn save_button_label(
+        operation: Option<ServiceOperation>,
+        enabled: bool,
+    ) -> &'static str {
+        match operation {
+            Some(ServiceOperation::Restarting) => "重启中…",
+            Some(ServiceOperation::SavingConfig) => "保存中…",
+            _ if enabled => "保存并重启服务",
+            _ => "保存配置",
+        }
+    }
+
+    pub(super) fn toggle_button_label(
+        loading: bool,
+        operation: Option<ServiceOperation>,
+        enabled: bool,
+    ) -> &'static str {
+        if loading {
+            "读取中…"
+        } else {
+            match operation {
+                Some(ServiceOperation::Starting) => "启动中…",
+                Some(ServiceOperation::Stopping) => "停止中…",
+                Some(ServiceOperation::Restarting) => "重启中…",
+                Some(ServiceOperation::SavingConfig) | None => {
+                    if enabled {
+                        "已启用"
+                    } else {
+                        "已关闭"
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) fn service_status_operation_label(
+        operation: Option<ServiceOperation>,
+    ) -> Option<&'static str> {
+        match operation {
+            Some(ServiceOperation::Starting) => Some("启动中…"),
+            Some(ServiceOperation::Stopping) => Some("停止中…"),
+            Some(ServiceOperation::Restarting) => Some("重启中…"),
+            Some(ServiceOperation::SavingConfig) | None => None,
+        }
+    }
+
+    fn service_status_badge_label(operation: Option<ServiceOperation>) -> Option<&'static str> {
+        match operation {
+            Some(ServiceOperation::Starting) => Some("正在启动"),
+            Some(ServiceOperation::Stopping) => Some("正在停止"),
+            Some(ServiceOperation::Restarting) => Some("正在重启"),
+            Some(ServiceOperation::SavingConfig) | None => None,
+        }
     }
 
     pub(super) fn mcp_field(
@@ -311,7 +369,7 @@ impl ServicesOperationWindow {
                 Button::new("generate-mcp-token")
                     .outline()
                     .label("随机生成")
-                    .disabled(self.mcp_busy)
+                    .disabled(self.mcp_operation.is_some())
                     .on_click(cx.listener(Self::generate_mcp_token)),
             )
             .child(

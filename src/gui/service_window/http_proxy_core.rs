@@ -53,7 +53,7 @@ impl ServicesOperationWindow {
     }
 
     fn apply_http_proxy_settings(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.http_proxy_loading || self.http_proxy_busy {
+        if self.http_proxy_loading || self.http_proxy_operation.is_some() {
             return;
         }
         let port = match self.http_proxy_port.read(cx).value().trim().parse::<u16>() {
@@ -73,8 +73,8 @@ impl ServicesOperationWindow {
             password: self.http_proxy_password.read(cx).value().to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
-        let restart_started_at = std::time::Instant::now();
-        self.http_proxy_busy = true;
+        let operation_started_at = std::time::Instant::now();
+        self.http_proxy_operation = Some(Self::operation_for_apply(self.http_proxy_enabled, enabled));
         self.http_proxy_error = None;
         cx.notify();
 
@@ -84,9 +84,9 @@ impl ServicesOperationWindow {
                 application.http_proxy.update_settings(settings).await
             })
             .await;
-            super::core::keep_restart_feedback_visible_since(restart_started_at).await;
+            super::core::keep_operation_feedback_visible_since(operation_started_at).await;
             let _ = this.update(cx, |this, cx| {
-                this.http_proxy_busy = false;
+                this.http_proxy_operation = None;
                 match result {
                     Ok(settings) => {
                         this.http_proxy_enabled = settings.enabled;

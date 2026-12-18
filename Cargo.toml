@@ -4,8 +4,7 @@ version = "0.0.5"
 edition = "2024"
 
 [dependencies]
-gpui-kit = "0.13.0"
-reqwest_client = { package = "gpui-pre-reqwest-client", version = "0.3.16" }
+gpui-kit = "~1.0.0"
 alacritty_terminal = "0.26.0"
 
 
@@ -36,7 +35,6 @@ rmcp = { version = "3.0.0", features = ["transport-streamable-http-server"] }
 tokio-socks = "0.5.2"
 unicode-width = "0.2.2"
 notify = "8.2.0"
-filetime = "0.2.25"
 rand = "0.10.2"
 aes-gcm = "0.11.1"
 argon2 = "0.6.0"

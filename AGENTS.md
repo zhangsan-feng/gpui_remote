@@ -3,6 +3,7 @@
 禁止编写superpowers 的计划 禁止使用computer use 除非用户本次会话指定使用
 禁止修改README.md
 明确的需求不要设计方案直接开始执行
+禁止编译除了debug 和 release得版本 不允许修改编译得文件名字
 禁止保留或新增测试用例目录和测试用例
 UI 样式参考 [Tailwind CSS](https://tailwindcss.com/)
 使用 Product Design 规范来约束视觉层次和交互状态

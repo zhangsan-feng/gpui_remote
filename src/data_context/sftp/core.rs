@@ -4,10 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::domain::{
-    sftp::{SftpEntry, TransferIgnoreRules},
-    terminal::TerminalStatus,
-};
+use crate::domain::{sftp::TransferIgnoreRules, terminal::TerminalStatus};
 
 use super::super::state::SftpWorkspaceData;
 use super::super::{
@@ -152,14 +149,8 @@ impl SftpModel {
         });
     }
 
-    pub(crate) fn set_connected(&self, path: String, entries: Vec<SftpEntry>) {
-        self.update(move |snapshot| {
-            snapshot.status = TerminalStatus::Connected;
-            snapshot.path = path;
-            snapshot.entries = std::sync::Arc::new(entries);
-            snapshot.loading = false;
-            snapshot.error = None;
-        });
+    pub(crate) fn set_remote_directory(&self, directory: SftpSnapshot) {
+        self.update(move |snapshot| *snapshot = directory);
     }
 
     pub(crate) fn set_loading(&self) {
@@ -174,56 +165,26 @@ impl SftpModel {
 
     pub(crate) fn remote_refresh_generation(&self, path: &str) -> Option<u64> {
         self.read_state(|state| {
-            (state.remote.path == path).then_some(state.remote_navigation_generation)
+            (state.remote.path == path && !state.remote.loading)
+                .then_some(state.remote_navigation_generation)
         })?
     }
 
     pub(crate) fn set_directory_if_current(
         &self,
-        path: String,
+        path: &str,
         generation: u64,
-        entries: Vec<SftpEntry>,
+        directory: SftpSnapshot,
     ) -> bool {
         self.edit_state(move |state| {
             if state.remote.path != path || state.remote_navigation_generation != generation {
                 return (false, false);
             }
-            state.remote.path = path;
-            state.remote.entries = std::sync::Arc::new(entries);
-            state.remote.loading = false;
-            state.remote.error = None;
+            state.remote = directory;
             state.remote_revision = state.remote_revision.wrapping_add(1);
             (true, true)
         })
         .unwrap_or(false)
-    }
-
-    pub(crate) fn set_error_if_current(&self, path: &str, generation: u64, error: String) {
-        let _ = self.edit_state(move |state| {
-            if state.remote.path != path || state.remote_navigation_generation != generation {
-                return ((), false);
-            }
-            state.remote.loading = false;
-            state.remote.error = Some(error);
-            state.remote_revision = state.remote_revision.wrapping_add(1);
-            ((), true)
-        });
-    }
-
-    pub(crate) fn set_directory(&self, path: String, entries: Vec<SftpEntry>) {
-        self.update(move |snapshot| {
-            snapshot.path = path;
-            snapshot.entries = std::sync::Arc::new(entries);
-            snapshot.loading = false;
-            snapshot.error = None;
-        });
-    }
-
-    pub(crate) fn set_error(&self, error: String) {
-        self.update(|snapshot| {
-            snapshot.loading = false;
-            snapshot.error = Some(error);
-        });
     }
 
     pub(crate) fn set_failed(&self, error: String) {
@@ -237,7 +198,7 @@ impl SftpModel {
     pub(crate) fn next_transfer_id(&self) -> u64 {
         self.data_context
             .next_sftp_transfer_id
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 Some(current.wrapping_add(1).max(1))
             })
             .unwrap_or(1)

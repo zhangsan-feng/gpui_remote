@@ -4,14 +4,17 @@ mod internal;
 mod tree;
 mod ui;
 
-use std::collections::HashSet;
+use std::collections::BTreeSet;
 
 use anyhow::Error;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::*;
 use serde::Deserialize;
 
-use crate::{application::session::model::SessionSummary, domain::session::SessionGroup};
+use crate::{
+    application::session::model::SessionSummary,
+    domain::session::{SessionGroup, SessionGroupPlacement},
+};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = left_session, no_json)]
@@ -55,11 +58,11 @@ pub struct SessionComponent {
     scroll: ScrollHandle,
     selected_id: Option<String>,
     drop_target: Option<SessionDropTarget>,
-    drag_source: Option<String>,
-    session_move_pending: bool,
+    drag_source: Option<DragSource>,
+    move_pending: bool,
     sessions: Vec<SessionSummary>,
     groups: Vec<SessionGroup>,
-    collapsed_groups: HashSet<String>,
+    collapsed_groups: BTreeSet<String>,
     core_err: Option<Error>,
     search_input: Entity<InputState>,
     refresh_generation: u64,
@@ -69,6 +72,13 @@ pub struct SessionComponent {
 enum SessionDropTarget {
     Reorder(String, bool),
     Ungrouped,
+    Group(SessionGroupPlacement),
+}
+
+#[derive(Clone, Debug)]
+enum DragSource {
+    Session(String),
+    Group(String),
 }
 
 impl SessionComponent {
@@ -80,10 +90,10 @@ impl SessionComponent {
             selected_id: None,
             drop_target: None,
             drag_source: None,
-            session_move_pending: false,
+            move_pending: false,
             sessions: Vec::new(),
             groups: Vec::new(),
-            collapsed_groups: HashSet::new(),
+            collapsed_groups: crate::application::APPLICATION.window.collapsed_session_groups(),
             core_err: None,
             search_input: cx.new(|cx| InputState::new(window, cx).placeholder("搜索会话")),
             refresh_generation: 0,
@@ -154,14 +164,14 @@ impl SessionComponent {
 }
 
 #[derive(Clone)]
-struct DraggedSession {
+struct DraggedSidebarItem {
     owner: EntityId,
-    id: String,
+    source: DragSource,
     name: String,
-    subtitle: String,
+    subtitle: Option<String>,
 }
 
-impl Render for DraggedSession {
+impl Render for DraggedSidebarItem {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_preview(cx)
     }

@@ -1,3 +1,5 @@
+use std::{collections::BTreeSet, io::Write, path::PathBuf};
+
 use crate::domain::window::MainWindowSettings;
 
 fn settings_path() -> std::path::PathBuf {
@@ -27,4 +29,36 @@ pub(crate) async fn save(settings: MainWindowSettings) -> Result<(), String> {
     tokio::fs::write(path, bytes)
         .await
         .map_err(|error| format!("写入窗口设置失败: {error}"))
+}
+
+fn sidebar_settings_path() -> PathBuf {
+    crate::infrastructure::paths::get()
+        .data
+        .join("session_sidebar.json")
+}
+
+pub(super) async fn load_collapsed_session_groups() -> Result<BTreeSet<String>, String> {
+    match tokio::fs::read(sidebar_settings_path()).await {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map_err(|error| format!("解析侧栏文件夹状态失败: {error}")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(BTreeSet::new()),
+        Err(error) => Err(format!("读取侧栏文件夹状态失败: {error}")),
+    }
+}
+
+pub(super) async fn save_collapsed_session_groups(groups: &BTreeSet<String>) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(groups)
+        .map_err(|error| format!("序列化侧栏文件夹状态失败: {error}"))?;
+    let path = sidebar_settings_path();
+    tokio::task::spawn_blocking(move || {
+        let directory = &crate::infrastructure::paths::get().data;
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        file.write_all(&bytes)?;
+        file.as_file().sync_all()?;
+        file.persist(path).map_err(|error| error.error)?;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|error| format!("侧栏文件夹状态写入任务失败: {error}"))?
+    .map_err(|error| format!("写入侧栏文件夹状态失败: {error}"))
 }

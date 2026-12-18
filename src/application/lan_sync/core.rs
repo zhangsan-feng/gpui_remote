@@ -79,13 +79,23 @@ impl LanSyncApplication {
         endpoint: String,
         sync_password: String,
     ) -> ApplicationResult<String> {
+        log::debug!("lan_sync_pull_started: endpoint={endpoint}");
         let _ = INFRASTRUCTURE
             .save_lan_sync_last_peer(endpoint.clone())
             .await;
         let (peer_name, snapshot) = INFRASTRUCTURE
             .pull_lan_sync_snapshot(&endpoint, &sync_password)
-            .await?;
-        let summary = self.apply_full_snapshot_internal(snapshot).await?;
+            .await
+            .inspect_err(|error| {
+                log::warn!("lan_sync_pull_failed: endpoint={endpoint}, stage=fetch, error={error}");
+            })?;
+        let summary = self
+            .apply_full_snapshot_internal(snapshot)
+            .await
+            .inspect_err(|error| {
+                log::warn!("lan_sync_pull_failed: endpoint={endpoint}, stage=merge, error={error}");
+            })?;
+        log::debug!("lan_sync_pull_completed: endpoint={endpoint}");
         let message = format!("已从「{peer_name}」拉取配置：{summary}");
         INFRASTRUCTURE.record_lan_sync_event(message.clone()).await;
         Ok(message)

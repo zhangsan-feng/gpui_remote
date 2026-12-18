@@ -9,13 +9,18 @@ use gpui_kit::*;
 use serde::Deserialize;
 
 use crate::{
-    domain::terminal::{MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE},
+    domain::terminal::{
+        MAX_TERMINAL_FONT_SIZE, MIN_TERMINAL_FONT_SIZE, TerminalCommandSuggestions, TerminalFrame,
+        TerminalLine, TerminalStatus,
+    },
     gui::component::theme::TerminalAppearance,
 };
 use core::TerminalModel;
+use core::TerminalSearch;
 use internal::{TerminalPoint, TerminalScrollHandle, TerminalSelection};
 
 const TERMINAL_KEY_CONTEXT: &str = "Terminal";
+const TERMINAL_WORKSPACE_KEY_CONTEXT: &str = "TerminalWorkspace";
 const TERMINAL_FONT_FAMILY: &str = "Consolas";
 const TERMINAL_LINE_PADDING: f32 = 6.0;
 const TERMINAL_TEXT_LEFT_PADDING: f32 = 8.0;
@@ -33,6 +38,20 @@ struct CopyTerminal;
 #[action(namespace = terminal, no_json)]
 struct PasteTerminal;
 
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = terminal, no_json)]
+struct FindTerminal;
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = terminal, no_json)]
+struct FindTerminalSelection;
+
+struct TerminalCommandMenu {
+    suggestions: Arc<TerminalCommandSuggestions>,
+    selected: Option<usize>,
+    dismissed: bool,
+}
+
 pub(super) struct TerminalView {
     models: HashMap<String, Arc<TerminalModel>>,
     selected_workspace_id: Option<String>,
@@ -47,12 +66,15 @@ pub(super) struct TerminalView {
     selection_origin: Option<(String, TerminalPoint)>,
     selecting_text: bool,
     scroll_handle: TerminalScrollHandle,
+    search: Option<TerminalSearch>,
+    command_menu: Option<TerminalCommandMenu>,
 }
 
 pub(in crate::gui::main_window::content_area) fn init(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", SendTab, Some(TERMINAL_KEY_CONTEXT)),
         KeyBinding::new("ctrl-v", PasteTerminal, Some(TERMINAL_KEY_CONTEXT)),
+        KeyBinding::new("ctrl-f", FindTerminal, Some(TERMINAL_WORKSPACE_KEY_CONTEXT)),
     ]);
 }
 
@@ -107,6 +129,8 @@ impl TerminalView {
             selection_origin: None,
             selecting_text: false,
             scroll_handle: TerminalScrollHandle::default(),
+            search: None,
+            command_menu: None,
         };
         this.start_subscribe(cx);
         this

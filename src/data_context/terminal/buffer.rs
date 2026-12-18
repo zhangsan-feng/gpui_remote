@@ -107,6 +107,9 @@ mod color {
     }
 }
 
+mod command_echo;
+mod rows;
+
 mod core {
     use std::sync::Arc;
 
@@ -126,8 +129,8 @@ mod core {
     };
 
     use super::{
-        DEFAULT_COLUMNS, DEFAULT_ROWS, MAX_SCROLLBACK_LINES, MAX_TRACKED_LINE_METADATA, Mutex,
-        TerminalBuffer, TerminalPtyProxy, TerminalSize, VecDeque, color::resolve_color,
+        DEFAULT_COLUMNS, DEFAULT_ROWS, MAX_SCROLLBACK_LINES, Mutex, TerminalBuffer,
+        TerminalPtyProxy, TerminalSize, VecDeque, color::resolve_color, rows::PrimaryRows,
     };
 
     impl TerminalBuffer {
@@ -160,9 +163,7 @@ mod core {
                     event_proxy,
                 ),
                 pending_writes,
-                current_line_number: 1,
-                first_tracked_line_number: 1,
-                line_timestamps: std::collections::VecDeque::new(),
+                primary_rows: PrimaryRows::default(),
             }
         }
 
@@ -170,25 +171,10 @@ mod core {
             if bytes.is_empty() {
                 return;
             }
-            let was_alternate_screen = self.terminal.mode().contains(TermMode::ALT_SCREEN);
+            let previous = self.primary_rows.position(&self.terminal);
             self.parser.advance(&mut self.terminal, bytes);
-            let is_alternate_screen = self.terminal.mode().contains(TermMode::ALT_SCREEN);
-            if was_alternate_screen || is_alternate_screen {
-                return;
-            }
-
-            let timestamp: Arc<str> = chrono::Local::now().format("%H:%M:%S").to_string().into();
-            if self.line_timestamps.is_empty() {
-                self.line_timestamps.push_back(timestamp.clone());
-            }
-            for _ in bytes.iter().filter(|byte| **byte == b'\n') {
-                self.current_line_number = self.current_line_number.saturating_add(1);
-                self.line_timestamps.push_back(timestamp.clone());
-                if self.line_timestamps.len() > MAX_TRACKED_LINE_METADATA {
-                    self.line_timestamps.pop_front();
-                    self.first_tracked_line_number =
-                        self.first_tracked_line_number.saturating_add(1);
-                }
+            if let Some(previous) = previous {
+                self.primary_rows.record_output(previous, &self.terminal);
             }
         }
 
@@ -204,10 +190,18 @@ mod core {
         }
 
         pub(crate) fn resize(&mut self, columns: u32, rows: u32) {
-            self.terminal.resize(TerminalSize {
+            let size = TerminalSize {
                 columns: columns.max(2) as usize,
                 rows: rows.max(1) as usize,
-            });
+            };
+            if size.columns == self.terminal.columns()
+                && size.rows == self.terminal.screen_lines()
+            {
+                return;
+            }
+            let before = self.primary_rows.before_resize(&self.terminal);
+            self.terminal.resize(size);
+            self.primary_rows.after_resize(before, &self.terminal);
         }
 
         pub(crate) fn scroll(&mut self, lines: i32) {
@@ -290,15 +284,51 @@ mod core {
                     *target = Arc::new(line);
                 }
             }
+            if !alternate_screen && !rebuild_all {
+                for (index, line) in lines.iter_mut().enumerate() {
+                    let row = index as i32 - display_offset as i32;
+                    let (number, timestamp) = self.primary_rows.metadata(
+                        history_size,
+                        row,
+                        line.wrapped || !line.spans.is_empty(),
+                    );
+                    if line.number != number || line.timestamp != timestamp {
+                        let line = Arc::make_mut(line);
+                        line.number = number;
+                        line.timestamp = timestamp;
+                    }
+                }
+            }
+            if rebuild_all && !alternate_screen && tracing::enabled!(tracing::Level::DEBUG) {
+                let wrapped_rows = lines.iter().filter(|line| line.wrapped).count();
+                if wrapped_rows > 0 {
+                    let first_number = lines.iter().find_map(|line| line.number);
+                    let last_number = lines.iter().rev().find_map(|line| line.number);
+                    let unstamped_content_rows = lines
+                        .iter()
+                        .filter(|line| !line.spans.is_empty() && line.timestamp.is_none())
+                        .count();
+                    tracing::debug!(
+                        "SSH terminal frame row metadata: history_size={history_size}, display_offset={display_offset}, wrapped_rows={wrapped_rows}, first_number={first_number:?}, last_number={last_number:?}, unstamped_content_rows={unstamped_content_rows}"
+                    );
+                }
+            }
             self.terminal.reset_damage();
 
             TerminalFrame {
                 lines: Arc::new(lines),
+                columns: self.terminal.columns(),
+                first_row_number: if alternate_screen {
+                    1
+                } else {
+                    self.primary_rows.number(history_size, -(display_offset as i32))
+                },
                 preceding_shell_prompt,
                 wrapped_line_prefix,
                 wrapped_line_suffix,
                 alternate_screen,
                 application_cursor: self.terminal.mode().contains(TermMode::APP_CURSOR),
+                command_suggestions: None,
                 cursor: terminal_cursor(
                     renderable_cursor.0,
                     renderable_cursor.1.line.0,
@@ -343,7 +373,7 @@ mod core {
             (None, prefix)
         }
 
-        fn append_grid_text(&self, rows: std::ops::Range<i32>, text: &mut String) {
+        pub(super) fn append_grid_text(&self, rows: std::ops::Range<i32>, text: &mut String) {
             let grid = self.terminal.grid();
             for row in rows {
                 let line = &grid[Line(row)];
@@ -373,7 +403,7 @@ mod core {
             Arc::from(suffix)
         }
 
-        fn line_wraps(&self, row: i32) -> bool {
+        pub(super) fn line_wraps(&self, row: i32) -> bool {
             let grid = self.terminal.grid();
             grid[Line(row)][Column(grid.columns() - 1)]
                 .flags
@@ -413,6 +443,25 @@ mod core {
             }
         }
 
+        pub(crate) fn search_rows(&self) -> (bool, Vec<(u64, String, bool)>) {
+            let grid = self.terminal.grid();
+            let alternate = self.terminal.mode().contains(TermMode::ALT_SCREEN);
+            let history = grid.history_size();
+            let rows = (-(history as i32)..grid.screen_lines() as i32)
+                .map(|row| {
+                    let mut text = String::new();
+                    self.append_grid_text(row..row + 1, &mut text);
+                    let number = if alternate {
+                        row as u64 + 1
+                    } else {
+                        self.primary_rows.number(history, row)
+                    };
+                    (number, text, self.line_wraps(row))
+                })
+                .collect();
+            (alternate, rows)
+        }
+
         fn line(&self, index: usize) -> Option<TerminalLine> {
             let grid = self.terminal.grid();
             if index >= grid.screen_lines() {
@@ -429,19 +478,7 @@ mod core {
                 return None;
             }
             let colors = *self.terminal.renderable_content().colors;
-            let cursor = grid.cursor.point;
             let wrapped = self.line_wraps(row);
-            let logical_line_number =
-                self.current_line_number as i64 + i64::from(row) - i64::from(cursor.line.0);
-            let timestamp = if self.terminal.mode().contains(TermMode::ALT_SCREEN) {
-                None
-            } else {
-                u64::try_from(logical_line_number)
-                    .ok()
-                    .filter(|number| *number > 0)
-                    .and_then(|number| self.line_timestamp(number).cloned())
-            };
-            let number = timestamp.as_ref().map(|_| logical_line_number as u64);
             let mut spans = Vec::<TerminalSpan>::new();
             for column in 0..grid.columns() {
                 let cell = &grid[Line(row)][Column(column)];
@@ -481,6 +518,12 @@ mod core {
             if !wrapped {
                 trim_default_trailing_spaces(&mut spans);
             }
+            let (number, timestamp) = if self.terminal.mode().contains(TermMode::ALT_SCREEN) {
+                (None, None)
+            } else {
+                self.primary_rows
+                    .metadata(history_size, row, wrapped || !spans.is_empty())
+            };
             Some(TerminalLine {
                 number,
                 timestamp,
@@ -489,10 +532,6 @@ mod core {
             })
         }
 
-        fn line_timestamp(&self, line_number: u64) -> Option<&Arc<str>> {
-            let index = line_number.checked_sub(self.first_tracked_line_number)? as usize;
-            self.line_timestamps.get(index)
-        }
     }
 
     fn terminal_cursor(
@@ -553,7 +592,6 @@ use alacritty_terminal::{
 const DEFAULT_COLUMNS: usize = 120;
 const DEFAULT_ROWS: usize = 36;
 const MAX_SCROLLBACK_LINES: usize = 5_000;
-const MAX_TRACKED_LINE_METADATA: usize = MAX_SCROLLBACK_LINES + DEFAULT_ROWS * 2;
 
 #[derive(Clone, Copy)]
 struct TerminalSize {
@@ -595,7 +633,5 @@ pub(crate) struct TerminalBuffer {
     parser: ansi::Processor,
     terminal: Term<TerminalPtyProxy>,
     pending_writes: Arc<Mutex<VecDeque<Vec<u8>>>>,
-    current_line_number: u64,
-    first_tracked_line_number: u64,
-    line_timestamps: VecDeque<Arc<str>>,
+    primary_rows: rows::PrimaryRows,
 }

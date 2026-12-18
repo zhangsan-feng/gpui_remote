@@ -1,10 +1,10 @@
 use std::{
     collections::HashMap,
-    fs::Metadata,
+    fs::{FileTimes, Metadata},
     io::ErrorKind,
     path::PathBuf,
     sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(unix)]
@@ -305,27 +305,27 @@ async fn apply_attributes(path: PathBuf, attributes: SftpServerAttributes) -> st
         return Ok(());
     }
     tokio::task::spawn_blocking(move || {
-        let metadata = std::fs::symlink_metadata(&path)?;
-        let access_time = attributes
-            .atime
-            .map(|seconds| filetime::FileTime::from_unix_time(seconds as i64, 0))
-            .unwrap_or_else(|| filetime::FileTime::from_last_access_time(&metadata));
-        let modified_time = attributes
-            .mtime
-            .map(|seconds| filetime::FileTime::from_unix_time(seconds as i64, 0))
-            .unwrap_or_else(|| filetime::FileTime::from_last_modification_time(&metadata));
-        filetime::set_file_times(&path, access_time, modified_time)?;
+        if attributes.atime.is_some() || attributes.mtime.is_some() {
+            let mut times = FileTimes::new();
+            if let Some(seconds) = attributes.atime {
+                times = times.set_accessed(UNIX_EPOCH + Duration::from_secs(u64::from(seconds)));
+            }
+            if let Some(seconds) = attributes.mtime {
+                times = times.set_modified(UNIX_EPOCH + Duration::from_secs(u64::from(seconds)));
+            }
+            std::fs::set_times(&path, times)?;
+        }
 
         #[cfg(unix)]
         if let Some(permissions) = attributes.permissions {
             use std::os::unix::fs::PermissionsExt;
-            let mut value = metadata.permissions();
+            let mut value = std::fs::symlink_metadata(&path)?.permissions();
             value.set_mode(permissions & 0o7777);
             std::fs::set_permissions(&path, value)?;
         }
         #[cfg(windows)]
         if let Some(permissions) = attributes.permissions {
-            let mut value = metadata.permissions();
+            let mut value = std::fs::symlink_metadata(&path)?.permissions();
             value.set_readonly(permissions & 0o222 == 0);
             std::fs::set_permissions(&path, value)?;
         }

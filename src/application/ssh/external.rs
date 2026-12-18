@@ -1,12 +1,27 @@
 use crate::{
     application::{ApplicationResult, ssh::validation::validate_terminal_workspace},
-    domain::session::{ConnectionProtocol, SessionProfile},
+    domain::{
+        session::{ConnectionProtocol, SessionProfile},
+        terminal::TerminalSessionCommand,
+    },
     infrastructure::INFRASTRUCTURE,
 };
 
 use super::core::SshApplication;
 
 impl SshApplication {
+    pub(crate) fn queue_user_input(
+        &self,
+        workspace_id: &str,
+        input: Vec<u8>,
+        completion: Option<std::sync::Arc<str>>,
+    ) -> ApplicationResult<()> {
+        self.queue_terminal_input(
+            workspace_id,
+            TerminalSessionCommand::UserInput { input, completion },
+        )
+    }
+
     pub(crate) async fn open_reverse_tunnel(
         &self,
         profile: &SessionProfile,

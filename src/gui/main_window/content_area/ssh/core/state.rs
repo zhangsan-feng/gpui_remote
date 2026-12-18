@@ -89,6 +89,8 @@ impl TerminalView {
         self.selection = None;
         self.selection_origin = None;
         self.selecting_text = false;
+        self.search = None;
+        self.command_menu = None;
     }
 
     pub(in crate::gui::main_window::content_area::ssh) fn notify_if_model_changed(

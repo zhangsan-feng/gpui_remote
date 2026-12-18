@@ -9,8 +9,7 @@ mod gui;
 mod infrastructure;
 
 use log::{error, info, warn};
-use reqwest_client::ReqwestClient;
-use std::{process::ExitCode, sync::Arc};
+use std::process::ExitCode;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -53,14 +52,12 @@ async fn main() -> ExitCode {
     let window_settings = application.window.settings();
     let shutdown_application = application.clone();
 
-    let http_client = ReqwestClient::user_agent("gpui").unwrap();
     // Keep GPUI on the main thread without inheriting this Tokio poll's coop budget.
     // Otherwise GPUI tasks awaiting Tokio channels stop progressing once it is exhausted.
     tokio::task::block_in_place(move || {
         info!("GPUI application event loop starting: execution=block_in_place");
         let platform = gpui_kit::platform::current_platform(false);
         gpui_kit::Application::with_platform(platform.clone())
-            .with_http_client(Arc::new(http_client))
             .with_assets(gui::component::assets::MergedAssets::new())
             .run(move |cx| {
                 #[cfg(not(windows))]

@@ -5,10 +5,12 @@ use tokio::sync::mpsc;
 
 use crate::domain::{
     session::{Protocol, SessionProfile},
-    terminal::{TerminalData, TerminalFrame, TerminalSessionCommand, TerminalStatus},
+    terminal::{
+        TerminalCommandEcho, TerminalData, TerminalFrame, TerminalSessionCommand, TerminalStatus,
+    },
 };
 
-use super::run_ssh_session;
+use super::{command_history::CommandHistory, run_ssh_session};
 
 pub(crate) struct TerminalModel {
     workspace_id: String,
@@ -71,6 +73,20 @@ impl TerminalModel {
             .is_some()
     }
 
+    pub(super) fn command_echo(&self, submitted_row: Option<u64>) -> Option<TerminalCommandEcho> {
+        DATA_CONTEXT
+            .with_terminal_buffer(&self.workspace_id, |buffer| {
+                buffer.command_echo(submitted_row)
+            })
+            .flatten()
+    }
+
+    pub(super) fn shell_line_editing(&self) -> bool {
+        DATA_CONTEXT
+            .with_terminal_buffer(&self.workspace_id, |buffer| buffer.shell_line_editing())
+            .unwrap_or(false)
+    }
+
     pub(crate) fn scroll(&self, lines: i32) -> bool {
         DATA_CONTEXT
             .with_terminal_buffer(&self.workspace_id, |buffer| buffer.scroll(lines))
@@ -89,7 +105,11 @@ impl TerminalModel {
     }
 }
 
-pub(crate) fn new_runtime(workspace_id: String, profile: SessionProfile) -> TerminalRuntime {
+pub(super) fn new_runtime(
+    workspace_id: String,
+    profile: SessionProfile,
+    history: CommandHistory,
+) -> TerminalRuntime {
     let model = Arc::new(TerminalModel::new(workspace_id.clone()));
     let (commands, command_rx) = mpsc::unbounded_channel();
     let task = if supports_terminal_protocol(&profile.protocol) {
@@ -101,6 +121,7 @@ pub(crate) fn new_runtime(workspace_id: String, profile: SessionProfile) -> Term
             profile,
             command_rx,
             model.clone(),
+            history,
         )))
     } else {
         model.set_status(

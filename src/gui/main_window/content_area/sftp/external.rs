@@ -33,7 +33,8 @@ impl SftpView {
                 return;
             }
         };
-        if self.selected_workspace_id.as_deref() == Some(workspace_id) {
+        let is_selected = self.selected_workspace_id.as_deref() == Some(workspace_id);
+        if is_selected {
             self.local = snapshot.local.clone();
             self.transfers = snapshot.transfers.clone();
         }
@@ -43,6 +44,11 @@ impl SftpView {
             }
             if projection.snapshot.remote.path != snapshot.remote.path {
                 projection.remote_tree.clear();
+                if is_selected {
+                    self.remote_selection.clear();
+                    self.remote_context_entry = None;
+                    self.remote_list_state.reset_with_uniform_height(0, px(38.));
+                }
             }
             projection.snapshot = snapshot;
         }

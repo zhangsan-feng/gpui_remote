@@ -2,7 +2,9 @@ use crate::{
     application::{Application, ApplicationResult, network_config::CONFIG_WRITE},
     data_context::DATA_CONTEXT,
     domain::network_config::NetworkConfigs,
-    domain::session::{NewSession, Protocol, SessionGroupTarget, SessionProfile},
+    domain::session::{
+        NewSession, Protocol, SessionGroupPlacement, SessionGroupTarget, SessionProfile,
+    },
     infrastructure::INFRASTRUCTURE,
 };
 
@@ -128,6 +130,17 @@ impl SessionApplication {
             .reorder_sidebar_session(group_id, session_id, target_id, after)
             .await
             .map_err(|error| format!("保存会话排序失败: {error:#}"))
+    }
+
+    pub(crate) async fn place_session_group(
+        &self,
+        id: String,
+        placement: SessionGroupPlacement,
+    ) -> ApplicationResult<Option<String>> {
+        INFRASTRUCTURE
+            .place_session_group(id, placement)
+            .await
+            .map_err(|error| format!("移动分组失败：{error:#}"))
     }
 
     pub(crate) async fn rename_session_group(

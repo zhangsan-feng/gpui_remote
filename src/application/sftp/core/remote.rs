@@ -6,12 +6,14 @@ use tokio::task::JoinSet;
 
 use crate::{
     application::ports::SftpConnection,
-    domain::{session::SessionProfile, terminal::TerminalStatus},
+    domain::{session::SessionProfile, sftp::SftpEntry, terminal::TerminalStatus},
     infrastructure::INFRASTRUCTURE,
 };
 
 use super::{SftpCommand, SftpModel};
-use crate::data_context::{SftpDirectorySummary, SftpEntrySummary};
+use crate::data_context::{SftpDirectorySummary, SftpEntrySummary, SftpSnapshot};
+
+const REMOTE_ROOT: &str = "/";
 
 pub(super) async fn run_sftp_session(
     workspace_id: String,
@@ -20,7 +22,6 @@ pub(super) async fn run_sftp_session(
     mut commands: mpsc::UnboundedReceiver<SftpCommand>,
     model: Arc<SftpModel>,
 ) -> Result<()> {
-    let protocol = profile.protocol;
     log::debug!(
         "SFTP runtime starting: workspace_id={workspace_id}, profile_id={}, host={}, port={}",
         profile.id,
@@ -30,29 +31,12 @@ pub(super) async fn run_sftp_session(
     let sftp: Arc<dyn SftpConnection> =
         Arc::from(INFRASTRUCTURE.connect_sftp(&workspace_id, &profile).await?);
 
-    let initial_path = if let Some(path) = initial_remote_path.as_deref() {
-        match sftp.canonicalize(path).await {
-            Ok(path) => path,
-            Err(error) => {
-                log::warn!("恢复 {protocol} 远程目录失败（{path}）：{error:#}，将使用默认目录");
-                sftp.canonicalize(".")
-                    .await
-                    .with_context(|| format!("读取 {protocol} 初始目录失败"))?
-            }
-        }
-    } else {
-        sftp.canonicalize(".")
-            .await
-            .with_context(|| format!("读取 {protocol} 初始目录失败"))?
+    let initial_path = initial_remote_path.as_deref().unwrap_or(".");
+    let directory = match open_remote_directory(sftp.as_ref(), initial_path).await {
+        Ok(directory) => directory,
+        Err(error) => recover_remote_root(sftp.as_ref(), initial_path, &error).await,
     };
-    log::debug!("SFTP 初始远程目录扫描开始: workspace_id={workspace_id}, path={initial_path}");
-    let entries = sftp.read_directory(&initial_path).await?;
-    log::debug!(
-        "SFTP 初始远程目录扫描完成: workspace_id={workspace_id}, path={}, entries={}",
-        initial_path,
-        entries.len()
-    );
-    model.set_connected(initial_path, entries);
+    model.set_remote_directory(directory);
 
     let mut transfer_tasks = JoinSet::new();
     let mut transfer_locks = HashMap::<String, Arc<Mutex<()>>>::new();
@@ -73,25 +57,15 @@ pub(super) async fn run_sftp_session(
                 };
                 match command {
                     SftpCommand::ChangeRemoteDirectory { path, complete } => {
-                        log::debug!("SFTP 远程目录扫描开始: {path}");
-                        let result = async {
-                            let path = sftp.canonicalize(&path).await.context("解析远程目录失败")?;
-                            let entries = sftp.read_directory(&path).await?;
-                            Ok::<_, anyhow::Error>((path, entries))
-                        }
-                        .await;
-                        match result {
-                            Ok((path, entries)) => {
-                                log::debug!(
-                                    "SFTP 远程目录扫描完成: path={path}, entries={}",
-                                    entries.len()
-                                );
-                                model.set_directory(path.clone(), entries);
+                        match open_remote_directory(sftp.as_ref(), &path).await {
+                            Ok(directory) => {
+                                let path = directory.path.clone();
+                                model.set_remote_directory(directory);
                                 let _ = complete.send(Ok(path));
                             }
                             Err(error) => {
-                                log::warn!("SFTP 远程目录扫描失败: {error:#}");
-                                model.set_error(format!("{error:#}"));
+                                let directory = recover_remote_root(sftp.as_ref(), &path, &error).await;
+                                model.set_remote_directory(directory);
                                 let _ = complete.send(Err(format!("{error:#}")));
                             }
                         }
@@ -199,30 +173,9 @@ pub(super) async fn run_sftp_session(
                             log::warn!("SFTP 远程删除失败: workspace_id={workspace_id}, error={error:#}");
                         }
                         if let Some(generation) = refresh_generation {
-                            match sftp.read_directory(&refresh_path).await {
-                                Ok(entries) => {
-                                    if model.set_directory_if_current(
-                                        refresh_path.clone(), generation, entries,
-                                    ) {
-                                        if let Err(error) = delete_result {
-                                            model.set_error_if_current(
-                                                &refresh_path,
-                                                generation,
-                                                format!("{error:#}"),
-                                            );
-                                        }
-                                    } else {
-                                        log::debug!(
-                                            "SFTP delete directory refresh skipped after navigation: workspace_id={workspace_id}, path={refresh_path}"
-                                        );
-                                    }
-                                }
-                                Err(error) => model.set_error_if_current(
-                                    &refresh_path,
-                                    generation,
-                                    format!("{error:#}"),
-                                ),
-                            }
+                            refresh_remote_directory(
+                                sftp.as_ref(), &model, &refresh_path, generation, delete_result.err(),
+                            ).await;
                         } else {
                             log::debug!(
                                 "SFTP delete directory refresh skipped for stale path: workspace_id={workspace_id}, path={refresh_path}"
@@ -259,6 +212,73 @@ pub(super) async fn run_sftp_session(
     });
     log::debug!("SFTP runtime stopped: workspace_id={workspace_id}");
     Ok(())
+}
+
+async fn open_remote_directory(sftp: &dyn SftpConnection, path: &str) -> Result<SftpSnapshot> {
+    log::debug!("SFTP 远程目录扫描开始: path={path}");
+    let path = sftp.canonicalize(path).await.context("解析远程目录失败")?;
+    let entries = sftp.read_directory(&path).await?;
+    log::debug!(
+        "SFTP 远程目录扫描完成: path={path}, entries={}",
+        entries.len()
+    );
+    Ok(connected_directory(path, entries, None))
+}
+
+async fn recover_remote_root(
+    sftp: &dyn SftpConnection,
+    failed_path: &str,
+    error: &anyhow::Error,
+) -> SftpSnapshot {
+    log::warn!("SFTP 远程目录扫描失败，尝试读取根目录: path={failed_path}, error={error:#}");
+    let (entries, message) = match sftp.read_directory(REMOTE_ROOT).await {
+        Ok(entries) => {
+            log::debug!("SFTP 已回到远程根目录: entries={}", entries.len());
+            (entries, format!("{error:#}"))
+        }
+        Err(root_error) => {
+            log::warn!("SFTP 读取远程根目录失败: {root_error:#}");
+            (
+                Vec::new(),
+                format!("{error:#}；回到根目录失败: {root_error:#}"),
+            )
+        }
+    };
+    connected_directory(REMOTE_ROOT.to_owned(), entries, Some(message))
+}
+
+fn connected_directory(
+    path: String,
+    entries: Vec<SftpEntry>,
+    error: Option<String>,
+) -> SftpSnapshot {
+    SftpSnapshot {
+        status: TerminalStatus::Connected,
+        path,
+        entries: Arc::new(entries),
+        loading: false,
+        error,
+    }
+}
+
+async fn refresh_remote_directory(
+    sftp: &dyn SftpConnection,
+    model: &SftpModel,
+    path: &str,
+    generation: u64,
+    operation_error: Option<anyhow::Error>,
+) {
+    let directory = match sftp.read_directory(path).await {
+        Ok(entries) => connected_directory(
+            path.to_owned(),
+            entries,
+            operation_error.map(|error| format!("{error:#}")),
+        ),
+        Err(error) => recover_remote_root(sftp, path, &error).await,
+    };
+    if !model.set_directory_if_current(path, generation, directory) {
+        log::debug!("SFTP 远程列表刷新已过期: path={path}");
+    }
 }
 
 async fn run_upload(
@@ -332,22 +352,14 @@ async fn run_upload(
                     outcome.transferred_bytes
                 );
                 if let Some(generation) = model.remote_refresh_generation(&refresh_path) {
-                    match sftp.read_directory(&refresh_path).await {
-                        Ok(entries) => {
-                            if !model.set_directory_if_current(refresh_path, generation, entries) {
-                                log::debug!(
-                                    "SFTP upload directory refresh skipped after navigation: transfer_id={transfer_id}"
-                                );
-                            }
-                        }
-                        Err(error) => {
-                            model.set_error_if_current(
-                                &refresh_path,
-                                generation,
-                                format!("{error:#}"),
-                            );
-                        }
-                    }
+                    refresh_remote_directory(
+                        sftp.as_ref(),
+                        &model,
+                        &refresh_path,
+                        generation,
+                        None,
+                    )
+                    .await;
                 }
             }
             if let Some(complete) = complete {

@@ -270,6 +270,12 @@ pub(crate) struct SessionGroup {
     pub(crate) parent_id: Option<String>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SessionGroupPlacement {
+    Inside(Option<String>),
+    Beside { id: String, after: bool },
+}
+
 pub(crate) enum SessionGroupTarget {
     Existing(Option<String>),
     New {

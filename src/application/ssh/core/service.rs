@@ -9,6 +9,7 @@ use crate::domain::{
     terminal::{TerminalData, TerminalSessionCommand, TerminalStatus},
 };
 
+use super::command_history::{CommandHistory, CommandHistoryCache};
 use super::key::{encode_control_key, encode_special_key};
 use super::{TerminalRuntime, disconnect, new_runtime};
 
@@ -20,6 +21,7 @@ pub struct SshApplication {
 
 struct SshApplicationInner {
     runtimes: RwLock<HashMap<String, TerminalRuntime>>,
+    command_history: CommandHistoryCache,
 }
 
 impl SshApplication {
@@ -27,6 +29,7 @@ impl SshApplication {
         Self {
             inner: Arc::new(SshApplicationInner {
                 runtimes: RwLock::new(HashMap::new()),
+                command_history: CommandHistoryCache::default(),
             }),
             sessions,
         }
@@ -37,7 +40,8 @@ impl SshApplication {
             return Err(format!("SSH 模块不支持 {} 协议", profile.protocol));
         }
         self.close_if_present(&workspace_id);
-        let runtime = new_runtime(workspace_id.clone(), profile);
+        let history = CommandHistory::new(profile.id.clone(), self.inner.command_history.clone());
+        let runtime = new_runtime(workspace_id.clone(), profile, history);
         self.inner
             .runtimes
             .write()
@@ -59,9 +63,17 @@ impl SshApplication {
     }
 
     pub async fn send_input(&self, workspace_id: &str, input: Vec<u8>) -> Result<(), String> {
+        self.queue_terminal_input(workspace_id, TerminalSessionCommand::Input(input))
+    }
+
+    pub(in crate::application::ssh) fn queue_terminal_input(
+        &self,
+        workspace_id: &str,
+        command: TerminalSessionCommand,
+    ) -> Result<(), String> {
         let commands = self.live_commands(workspace_id, "send_input")?;
         commands
-            .send(TerminalSessionCommand::Input(input))
+            .send(command)
             .map_err(|_| Self::command_unavailable(workspace_id, "send_input"))
     }
 

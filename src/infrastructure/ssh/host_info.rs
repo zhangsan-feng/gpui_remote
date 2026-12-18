@@ -15,7 +15,16 @@ const HOST_INFO_COMMAND: &str = r#"
 export LC_ALL=C
 [ -r /proc/cpuinfo ] || exit 1
 printf 'gpui-host-info=1\n'
-printf 'system=%s\n' "$(uname -sr 2>/dev/null)"
+system_name=$(
+    unset PRETTY_NAME NAME
+    if [ -r /etc/os-release ]; then
+        . /etc/os-release
+    elif [ -r /usr/lib/os-release ]; then
+        . /usr/lib/os-release
+    fi
+    printf '%s' "${PRETTY_NAME:-${NAME:-}}"
+)
+printf 'system=%s\n' "${system_name:-$(uname -sr 2>/dev/null)}"
 awk -F: '
     /^processor[[:space:]]*:/ { count++ }
     /^model name[[:space:]]*:/ && !model { model=$2 }

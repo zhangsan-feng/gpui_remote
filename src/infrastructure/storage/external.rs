@@ -1,7 +1,8 @@
 use crate::{
     application::ports::SessionRepositoryFuture,
     domain::session::{
-        NewSession, SessionGroup, SessionGroupTarget, SessionProfile, SftpSessionState,
+        NewSession, SessionGroup, SessionGroupPlacement, SessionGroupTarget, SessionProfile,
+        SftpSessionState,
     },
     domain::sftp::{TransferIgnorePaths, TransferIgnoreRules},
     infrastructure::InfrastructureContext,
@@ -37,6 +38,15 @@ impl InfrastructureContext {
         let repository = self.storage()?.session.clone();
         tokio::task::spawn_blocking(move || repository.move_session_to_group(&session_id, target))
             .await?
+    }
+
+    pub(crate) async fn place_session_group(
+        &self,
+        id: String,
+        placement: SessionGroupPlacement,
+    ) -> anyhow::Result<Option<String>> {
+        let repository = self.storage()?.session.clone();
+        tokio::task::spawn_blocking(move || repository.place_session_group(&id, placement)).await?
     }
 
     pub(crate) async fn rename_session_group(

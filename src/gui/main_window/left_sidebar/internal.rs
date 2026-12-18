@@ -173,12 +173,10 @@ impl SessionComponent {
             return;
         };
         let sidebar = cx.weak_entity();
-        let id = group.id.clone();
         let on_changed = move |cx: &mut gpui_kit::App, parent: Option<&str>| {
             let _ = sidebar.update(cx, |sidebar, cx| {
                 if matches!(kind, GroupEditKind::Delete) {
-                    sidebar.collapsed_groups.remove(&id);
-                    sidebar.reveal_group(parent);
+                    sidebar.reveal_group(parent, cx);
                 }
                 sidebar.refresh_sessions(cx);
             });
@@ -202,8 +200,8 @@ impl SessionComponent {
         let on_changed =
             move |cx: &mut gpui_kit::App, parent: Option<&str>, group_id: Option<&str>| {
                 let _ = sidebar.update(cx, |sidebar, cx| {
-                    sidebar.reveal_group(parent);
-                    sidebar.reveal_group(group_id);
+                    sidebar.reveal_group(parent, cx);
+                    sidebar.reveal_group(group_id, cx);
                     sidebar.refresh_sessions(cx);
                 });
             };

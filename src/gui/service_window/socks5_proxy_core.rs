@@ -53,7 +53,7 @@ impl ServicesOperationWindow {
     }
 
     fn apply_socks5_proxy_settings(&mut self, enabled: bool, cx: &mut Context<Self>) {
-        if self.socks5_loading || self.socks5_busy {
+        if self.socks5_loading || self.socks5_operation.is_some() {
             return;
         }
         let port = match self.socks5_port.read(cx).value().trim().parse::<u16>() {
@@ -73,8 +73,8 @@ impl ServicesOperationWindow {
             password: self.socks5_password.read(cx).value().to_string(),
             updated_at: chrono::Utc::now().to_rfc3339(),
         };
-        let restart_started_at = std::time::Instant::now();
-        self.socks5_busy = true;
+        let operation_started_at = std::time::Instant::now();
+        self.socks5_operation = Some(Self::operation_for_apply(self.socks5_enabled, enabled));
         self.socks5_error = None;
         cx.notify();
 
@@ -84,9 +84,9 @@ impl ServicesOperationWindow {
                 application.socks5_proxy.update_settings(settings).await
             })
             .await;
-            super::core::keep_restart_feedback_visible_since(restart_started_at).await;
+            super::core::keep_operation_feedback_visible_since(operation_started_at).await;
             let _ = this.update(cx, |this, cx| {
-                this.socks5_busy = false;
+                this.socks5_operation = None;
                 match result {
                     Ok(settings) => {
                         this.socks5_enabled = settings.enabled;

@@ -13,22 +13,25 @@ mod core {
     };
 
     use super::{
-        super::{host_info::monitor_host_info, pty::TerminalModel},
+        super::{
+            command_history::CommandHistory, host_info::monitor_host_info, pty::TerminalModel,
+        },
         runtime::{run_closed_terminal_session, run_connected_terminal_session},
     };
 
-    pub(crate) async fn run_ssh_session(
+    pub(in crate::application::ssh::core) async fn run_ssh_session(
         workspace_id: String,
         profile: SessionProfile,
         commands: mpsc::UnboundedReceiver<TerminalSessionCommand>,
         model: Arc<TerminalModel>,
+        history: CommandHistory,
     ) {
         log::debug!(
             "SSH runtime started: workspace_id={workspace_id}, host={}, port={}",
             profile.host,
             profile.port
         );
-        if let Err(error) = run(&workspace_id, &profile, commands, model.clone()).await {
+        if let Err(error) = run(&workspace_id, &profile, commands, model.clone(), history).await {
             log::warn!(
                 "SSH runtime failed: workspace_id={workspace_id}, host={}, port={}, error={error:#}",
                 profile.host,
@@ -43,6 +46,7 @@ mod core {
         profile: &SessionProfile,
         commands: mpsc::UnboundedReceiver<TerminalSessionCommand>,
         model: Arc<TerminalModel>,
+        history: CommandHistory,
     ) -> Result<()> {
         log::debug!(
             "SSH protocol adapter opening shell: workspace_id={workspace_id}, host={}, port={}, proxy_enabled={}",
@@ -60,7 +64,7 @@ mod core {
 
         let terminal_exit = tokio::select! {
             result = run_connected_terminal_session(
-                workspace_id, shell.as_ref(), commands, model.clone()
+                workspace_id, shell.as_ref(), commands, model.clone(), history
             ) => result?,
             never = monitor_host_info(workspace_id, shell.as_ref()) => match never {},
         };
@@ -108,10 +112,12 @@ mod runtime {
 
     use crate::{
         application::ports::{SshChannelEvent, SshShell},
-        domain::terminal::{TerminalData, TerminalFrame, TerminalSessionCommand},
+        domain::terminal::{
+            TerminalCommandSuggestions, TerminalData, TerminalFrame, TerminalSessionCommand,
+        },
     };
 
-    use super::super::pty::TerminalModel;
+    use super::super::{command_history::CommandHistory, pty::TerminalModel};
 
     const REFRESH_INTERVAL: Duration = Duration::from_millis(33);
     const CHANNEL_CLOSE_GRACE_PERIOD: Duration = Duration::from_secs(5);
@@ -231,11 +237,12 @@ mod runtime {
         pub(crate) stop_reason: &'static str,
     }
 
-    pub(crate) async fn run_connected_terminal_session(
+    pub(super) async fn run_connected_terminal_session(
         workspace_id: &str,
         shell: &dyn SshShell,
         mut commands: mpsc::UnboundedReceiver<TerminalSessionCommand>,
         model: Arc<TerminalModel>,
+        mut history: CommandHistory,
     ) -> Result<TerminalSessionExit> {
         let mut refresh = tokio::time::interval(REFRESH_INTERVAL);
         refresh.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -262,12 +269,29 @@ mod runtime {
                             &model,
                             &mut last_frame,
                             content_dirty,
+                            history.suggestions(&model),
                             &mut perf,
                         );
                         frame_dirty = false;
                         content_dirty = false;
                     }
                     let command_started = Instant::now();
+                    let command = command.map(|command| match command {
+                        TerminalSessionCommand::UserInput { input, completion } => {
+                            if matches!(input.as_slice(), b"\r" | b"\n") {
+                                model.scroll_to(0);
+                            }
+                            frame_dirty = true;
+                            TerminalSessionCommand::Input(
+                                history.user_input(&model, input, completion.as_deref()),
+                            )
+                        }
+                        other @ (TerminalSessionCommand::Input(_) | TerminalSessionCommand::Resize { .. }) => {
+                            history.discard_input();
+                            other
+                        }
+                        other => other,
+                    });
                     let keep_running = apply_command(
                         command,
                         shell,
@@ -302,6 +326,7 @@ mod runtime {
                             &model,
                             &mut last_frame,
                             content_dirty,
+                            history.suggestions(&model),
                             &mut perf,
                         );
                         frame_dirty = false;
@@ -313,6 +338,7 @@ mod runtime {
                     Some(SshChannelEvent::Data(data)) => {
                         let process_started = Instant::now();
                         let responses = model.process(&data);
+                        history.observe_echo(&model);
                         perf.record_data(data.len(), process_started.elapsed());
                         let response_count = responses.len();
                         let mut response_bytes = 0usize;
@@ -398,8 +424,11 @@ mod runtime {
             }
         };
 
-        if frame_dirty {
-            publish_model(&model, &mut last_frame, content_dirty, &mut perf);
+        if exit_message.is_some() {
+            history.finish(&model);
+        }
+        if frame_dirty || last_frame.command_suggestions.is_some() {
+            publish_model(&model, &mut last_frame, content_dirty, None, &mut perf);
         }
         perf.maybe_log(workspace_id);
         log::debug!(
@@ -434,7 +463,8 @@ mod runtime {
             };
             let mut frame_dirty = false;
             match command {
-                TerminalSessionCommand::Input(data) => {
+                TerminalSessionCommand::Input(data)
+                | TerminalSessionCommand::UserInput { input: data, .. } => {
                     log::debug!(
                         "SSH terminal input ignored after disconnect: workspace_id={workspace_id}, bytes={}",
                         data.len()
@@ -460,7 +490,7 @@ mod runtime {
                 }
             }
             if frame_dirty {
-                publish_model(&model, &mut last_frame, false, &mut perf);
+                publish_model(&model, &mut last_frame, false, None, &mut perf);
                 perf.maybe_log(workspace_id);
             }
         };
@@ -480,7 +510,10 @@ mod runtime {
         workspace_id: &str,
     ) -> Result<bool> {
         match command {
-            Some(TerminalSessionCommand::Input(data)) => {
+            Some(
+                TerminalSessionCommand::Input(data)
+                | TerminalSessionCommand::UserInput { input: data, .. },
+            ) => {
                 if !data.is_empty() {
                     let input_bytes = data.len();
                     shell.send_data(data).await?;
@@ -535,15 +568,17 @@ mod runtime {
         model: &TerminalModel,
         last_frame: &mut Arc<TerminalFrame>,
         content_changed: bool,
+        command_suggestions: Option<Arc<TerminalCommandSuggestions>>,
         perf: &mut TerminalPerfWindow,
     ) {
         let Some(snapshot) = model.read() else {
             return;
         };
         let frame_started = Instant::now();
-        let Some(frame) = model.frame_reusing(Some(last_frame.as_ref())) else {
+        let Some(mut frame) = model.frame_reusing(Some(last_frame.as_ref())) else {
             return;
         };
+        frame.command_suggestions = command_suggestions;
         perf.record_frame_build(frame_started.elapsed());
         let next_frame = Arc::new(frame);
         if same_frame(last_frame, &next_frame) {
@@ -573,8 +608,11 @@ mod runtime {
 
     fn same_frame(left: &TerminalFrame, right: &TerminalFrame) -> bool {
         left.application_cursor == right.application_cursor
+            && left.columns == right.columns
+            && left.first_row_number == right.first_row_number
             && left.alternate_screen == right.alternate_screen
             && left.cursor == right.cursor
+            && left.command_suggestions == right.command_suggestions
             && left.history_size == right.history_size
             && left.display_offset == right.display_offset
             && left.preceding_shell_prompt == right.preceding_shell_prompt
@@ -589,4 +627,4 @@ mod runtime {
     }
 }
 
-pub(crate) use core::run_ssh_session;
+pub(super) use core::run_ssh_session;

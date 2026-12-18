@@ -14,17 +14,19 @@ impl ServicesOperationWindow {
     pub(super) fn socks5_proxy_section(&self, cx: &Context<Self>) -> Div {
         let colors = cx.theme().colors;
         let status = crate::data_context::DATA_CONTEXT.socks5_proxy();
-        let status_label = if self.socks5_busy {
-            "重启中…".to_owned()
-        } else if status.running {
-            format!(
-                "运行中 · {} · {} 个连接",
-                status.address.as_deref().unwrap_or_default(),
-                status.active_connections
-            )
-        } else {
-            "未运行".to_owned()
-        };
+        let busy = self.socks5_operation.is_some();
+        let status_label =
+            if let Some(label) = Self::service_status_operation_label(self.socks5_operation) {
+                label.to_owned()
+            } else if status.running {
+                format!(
+                    "运行中 · {} · {} 个连接",
+                    status.address.as_deref().unwrap_or_default(),
+                    status.active_connections
+                )
+            } else {
+                "未运行".to_owned()
+            };
         v_flex()
             .gap_5()
             .child(self.section_heading(
@@ -65,16 +67,12 @@ impl ServicesOperationWindow {
                                 Button::new("toggle-socks5-proxy")
                                     .when(self.socks5_enabled, |button| button.primary())
                                     .when(!self.socks5_enabled, |button| button.outline())
-                                    .label(if self.socks5_loading {
-                                        "读取中…"
-                                    } else if self.socks5_busy {
-                                        "重启中…"
-                                    } else if self.socks5_enabled {
-                                        "已启用"
-                                    } else {
-                                        "已关闭"
-                                    })
-                                    .disabled(self.socks5_loading || self.socks5_busy)
+                                    .label(Self::toggle_button_label(
+                                        self.socks5_loading,
+                                        self.socks5_operation,
+                                        self.socks5_enabled,
+                                    ))
+                                    .disabled(self.socks5_loading || busy)
                                     .on_click(cx.listener(Self::toggle_socks5_proxy)),
                             ),
                     )
@@ -106,14 +104,14 @@ impl ServicesOperationWindow {
                                 Button::new("generate-socks5-password")
                                     .outline()
                                     .label("随机生成")
-                                    .disabled(self.socks5_loading || self.socks5_busy)
+                                    .disabled(self.socks5_loading || busy)
                                     .on_click(cx.listener(Self::generate_socks5_password)),
                             )
                             .child(
                                 Button::new("copy-socks5-password")
                                     .outline()
                                     .label("复制")
-                                    .disabled(self.socks5_loading || self.socks5_busy)
+                                    .disabled(self.socks5_loading || busy)
                                     .on_click(cx.listener(Self::copy_socks5_password)),
                             ),
                     )
@@ -121,12 +119,11 @@ impl ServicesOperationWindow {
                         h_flex().justify_end().pt_2().child(
                             Button::new("apply-socks5-proxy")
                                 .primary()
-                                .label(if self.socks5_busy {
-                                    "重启中…"
-                                } else {
-                                    "保存并重启"
-                                })
-                                .disabled(self.socks5_loading || self.socks5_busy)
+                                .label(Self::save_button_label(
+                                    self.socks5_operation,
+                                    self.socks5_enabled,
+                                ))
+                                .disabled(self.socks5_loading || busy)
                                 .on_click(cx.listener(Self::apply_socks5_proxy)),
                         ),
                     )

@@ -3,6 +3,17 @@ use crate::domain::{session::Protocol, terminal::McpTerminalHistoryPage};
 use super::super::{DataContext, TerminalReadSnapshot};
 
 impl DataContext {
+    pub(crate) fn terminal_search_rows(
+        &self,
+        workspace_id: &str,
+    ) -> Option<(bool, Vec<(u64, String, bool)>)> {
+        let terminals = self
+            .terminals
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        Some(terminals.get(workspace_id)?.buffer.as_ref()?.search_rows())
+    }
+
     pub(crate) fn terminal_snapshot(&self, workspace_id: &str) -> Option<TerminalReadSnapshot> {
         let snapshot = self
             .snapshot

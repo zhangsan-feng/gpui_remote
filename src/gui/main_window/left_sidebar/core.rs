@@ -1,12 +1,14 @@
+use std::collections::HashSet;
+
 use anyhow::{Context as _, Result, anyhow};
-use gpui_kit::{Context, Pixels, Point, Window};
+use gpui_kit::{Bounds, Context, Pixels, Point, Window};
 
 use crate::{
     application::{APPLICATION, run_application, session::model::SessionSummary},
-    domain::session::SessionGroupTarget,
+    domain::session::{SessionGroupPlacement, SessionGroupTarget},
 };
 
-use super::{SessionComponent, SessionDropTarget, tree::SidebarRow};
+use super::{DragSource, SessionComponent, SessionDropTarget, tree::SidebarRow};
 
 impl SessionComponent {
     pub(super) fn refresh_sessions(&mut self, cx: &mut Context<Self>) {
@@ -26,6 +28,10 @@ impl SessionComponent {
                     Ok(sidebar) => {
                         this.sessions = sidebar.sessions;
                         this.groups = sidebar.groups;
+                        let group_ids: HashSet<_> =
+                            this.groups.iter().map(|group| group.id.as_str()).collect();
+                        this.collapsed_groups.retain(|id| group_ids.contains(id.as_str()));
+                        this.save_group_visibility(cx);
                         this.core_err = None;
                         cx.notify();
                     }
@@ -36,7 +42,18 @@ impl SessionComponent {
         .detach();
     }
 
-    pub(super) fn reveal_group(&mut self, group_id: Option<&str>) {
+    pub(super) fn toggle_group(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.search_input.read(cx).value().trim().is_empty() {
+            return;
+        }
+        if !self.collapsed_groups.remove(id) {
+            self.collapsed_groups.insert(id.to_owned());
+        }
+        self.save_group_visibility(cx);
+        cx.notify();
+    }
+
+    pub(super) fn reveal_group(&mut self, group_id: Option<&str>, cx: &mut Context<Self>) {
         let mut current = group_id;
         while let Some(id) = current {
             self.collapsed_groups.remove(id);
@@ -46,6 +63,24 @@ impl SessionComponent {
                 .find(|group| group.id == id)
                 .and_then(|group| group.parent_id.as_deref());
         }
+        self.save_group_visibility(cx);
+    }
+
+    fn save_group_visibility(&self, cx: &mut Context<Self>) {
+        let application = APPLICATION.clone();
+        if !application.window.record_collapsed_session_groups(&self.collapsed_groups) {
+            return;
+        }
+        cx.spawn(async move |_, _| {
+            if let Err(error) = run_application(async move {
+                application.window.save_sidebar_settings().await
+            })
+            .await
+            {
+                tracing::warn!("保存侧栏文件夹状态失败: {error}");
+            }
+        })
+        .detach();
     }
 
     pub(super) fn find_session_in_projection(&self, id: &str) -> Result<SessionSummary> {
@@ -72,7 +107,7 @@ impl SessionComponent {
             .and_then(|session| session.group_id.clone());
         let session_id = from.to_owned();
         let application = APPLICATION.clone();
-        self.session_move_pending = true;
+        self.move_pending = true;
         cx.spawn(async move |this, cx| {
             let result = run_application(async move {
                 application
@@ -82,7 +117,7 @@ impl SessionComponent {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.session_move_pending = false;
+                this.move_pending = false;
                 match result {
                     Ok(()) => this.refresh_sessions(cx),
                     Err(error) => {
@@ -97,12 +132,8 @@ impl SessionComponent {
 }
 
 impl SessionComponent {
-    pub(super) fn set_drop_target_for(&mut self, from: &str, target: &str, cx: &mut Context<Self>) {
-        self.set_drop_target(self.reorder_drop_target(from, target), cx);
-    }
-
-    fn reorder_drop_target(&self, from: &str, target: &str) -> Option<SessionDropTarget> {
-        if self.session_move_pending {
+    pub(super) fn reorder_drop_target(&self, from: &str, target: &str) -> Option<SessionDropTarget> {
+        if self.move_pending {
             return None;
         }
         let from_index = self.sessions.iter().position(|session| session.id == from);
@@ -132,7 +163,7 @@ impl SessionComponent {
 
 impl SessionComponent {
     pub(super) fn can_drop_in_group(&self, session_id: &str, group_id: Option<&str>) -> bool {
-        !self.session_move_pending
+        !self.move_pending
             && self
                 .sessions
                 .iter()
@@ -142,26 +173,37 @@ impl SessionComponent {
 
     pub(super) fn finish_drag_on_group(
         &mut self,
-        target: Option<&str>,
+        target: &str,
+        position: Point<Pixels>,
+        bounds: Bounds<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !cx.has_active_drag() {
-            return;
-        }
-        let Some(session_id) = self.drag_source.take() else {
+        let Some(source) = self.take_drag(window, cx) else {
             return;
         };
-        self.set_drop_target(None, cx);
-        cx.stop_active_drag(window);
-        cx.stop_propagation();
-        cx.notify();
+        match source {
+            DragSource::Session(id) => self.move_session_to_folder(id, Some(target), cx),
+            DragSource::Group(id) => {
+                if let Some(placement) = self.group_placement_at(&id, target, position, bounds) {
+                    self.move_group(id, placement, cx);
+                }
+            }
+        }
+    }
+
+    fn move_session_to_folder(
+        &mut self,
+        session_id: String,
+        target: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
         if !self.can_drop_in_group(&session_id, target) {
             return;
         }
 
         log::debug!("session_drag_group_drop session_id={session_id} group_id={target:?}");
-        self.session_move_pending = true;
+        self.move_pending = true;
         let application = APPLICATION.clone();
         let target = SessionGroupTarget::Existing(target.map(str::to_owned));
         cx.spawn(async move |this, cx| {
@@ -174,10 +216,10 @@ impl SessionComponent {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.session_move_pending = false;
+                this.move_pending = false;
                 match result {
                     Ok(group_id) => {
-                        this.reveal_group(group_id.as_deref());
+                        this.reveal_group(group_id.as_deref(), cx);
                         this.refresh_sessions(cx);
                         cx.notify();
                     }
@@ -199,19 +241,21 @@ impl SessionComponent {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !cx.has_active_drag() {
-            return;
+        if let Some(DragSource::Session(from)) = self.take_drag(window, cx) {
+            self.move_session(&from, target, cx);
         }
-        let Some(from) = self.drag_source.take() else {
-            return;
-        };
-        log::debug!(
-            "Reorder release captured: source={from}, target={target}, position={:?}",
-            window.mouse_position()
-        );
-        self.move_session(&from, target, cx);
+    }
+
+    fn take_drag(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<DragSource> {
+        if !cx.has_active_drag() {
+            return None;
+        }
+        let source = self.drag_source.take()?;
+        self.set_drop_target(None, cx);
         cx.stop_active_drag(window);
         cx.stop_propagation();
+        cx.notify();
+        Some(source)
     }
 
     pub(super) fn clear_drag(&mut self, cx: &mut Context<Self>) {
@@ -243,7 +287,7 @@ impl SessionComponent {
 impl SessionComponent {
     pub(super) fn trailing_drop_target(
         &self,
-        from: &str,
+        source: &DragSource,
         position: Point<Pixels>,
         cx: &Context<Self>,
     ) -> Option<SessionDropTarget> {
@@ -256,6 +300,16 @@ impl SessionComponent {
         if position.y < spacer_bounds.top() + self.scroll.offset().y {
             return None;
         }
+        let from = match source {
+            DragSource::Group(id) => {
+                let final_root = self.groups.iter().rfind(|group| group.parent_id.is_none());
+                return (!self.move_pending && final_root.is_none_or(|group| group.id != *id))
+                    .then_some(SessionDropTarget::Group(SessionGroupPlacement::Inside(
+                        None,
+                    )));
+            }
+            DragSource::Session(id) => id,
+        };
         let rows = self.visible_rows(cx);
         let last_row = rows.last()?;
         if self.can_drop_in_group(from, None) {
@@ -273,20 +327,105 @@ impl SessionComponent {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(from) = self.drag_source.as_deref() else {
+        let Some(source) = self.drag_source.as_ref() else {
             return;
         };
         if !cx.has_active_drag() {
             return;
         }
-        if let Some(target) = self.trailing_drop_target(from, position, cx) {
+        if let Some(target) = self.trailing_drop_target(source, position, cx) {
             log::debug!(
-                "session_drag_release_blank source={from} target={target:?} position={position:?}"
+                "sidebar_drag_release_blank source={source:?} target={target:?} position={position:?}"
             );
-            match target {
-                SessionDropTarget::Ungrouped => self.finish_drag_on_group(None, window, cx),
-                SessionDropTarget::Reorder(id, _) => self.finish_drag_on(&id, window, cx),
+            match (self.take_drag(window, cx), target) {
+                (Some(DragSource::Session(id)), SessionDropTarget::Ungrouped) => {
+                    self.move_session_to_folder(id, None, cx);
+                }
+                (Some(DragSource::Session(from)), SessionDropTarget::Reorder(id, _)) => {
+                    self.move_session(&from, &id, cx);
+                }
+                (Some(DragSource::Group(id)), SessionDropTarget::Group(placement)) => {
+                    self.move_group(id, placement, cx);
+                }
+                _ => {}
             }
         }
+    }
+}
+
+impl SessionComponent {
+    pub(super) fn group_placement_at(
+        &self,
+        from: &str,
+        target_id: &str,
+        position: Point<Pixels>,
+        bounds: Bounds<Pixels>,
+    ) -> Option<SessionGroupPlacement> {
+        if self.move_pending || from == target_id {
+            return None;
+        }
+        let target = self.groups.iter().find(|group| group.id == target_id)?;
+        let edge = bounds.size.height / 4.;
+        let placement = if position.y < bounds.top() + edge {
+            SessionGroupPlacement::Beside {
+                id: target_id.to_owned(),
+                after: false,
+            }
+        } else if position.y >= bounds.bottom() - edge {
+            SessionGroupPlacement::Beside {
+                id: target_id.to_owned(),
+                after: true,
+            }
+        } else {
+            SessionGroupPlacement::Inside(Some(target_id.to_owned()))
+        };
+        let mut ancestor = match placement {
+            SessionGroupPlacement::Inside(_) => Some(target_id),
+            SessionGroupPlacement::Beside { .. } => target.parent_id.as_deref(),
+        };
+        for _ in 0..=self.groups.len() {
+            let Some(id) = ancestor else {
+                return Some(placement);
+            };
+            if id == from {
+                break;
+            }
+            ancestor = self
+                .groups
+                .iter()
+                .find(|group| group.id == id)?
+                .parent_id
+                .as_deref();
+        }
+        None
+    }
+
+    fn move_group(&mut self, id: String, placement: SessionGroupPlacement, cx: &mut Context<Self>) {
+        self.move_pending = true;
+        let application = APPLICATION.clone();
+        cx.spawn(async move |this, cx| {
+            let result = run_application(async move {
+                application
+                    .sessions
+                    .place_session_group(id, placement)
+                    .await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.move_pending = false;
+                match result {
+                    Ok(parent) => {
+                        this.reveal_group(parent.as_deref(), cx);
+                        this.refresh_sessions(cx);
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        log::warn!("sidebar_group_move_failed error={error}");
+                        this.set_error(anyhow!(error), cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 }

@@ -162,6 +162,40 @@ impl SftpView {
         }
     }
 
+    pub(in crate::gui::main_window::content_area::sftp) fn finish_rename(
+        &mut self,
+        workspace_id: &str,
+        target: &super::super::RenameTarget,
+        cx: &mut Context<Self>,
+    ) {
+        let (side, path, parent) = match target {
+            super::super::RenameTarget::Local(path) => (
+                PathTarget::Local,
+                path.to_string_lossy().into_owned(),
+                path.parent().map(|parent| parent.to_string_lossy().into_owned()),
+            ),
+            super::super::RenameTarget::Remote(path) => (
+                PathTarget::Remote,
+                path.clone(),
+                Some(super::super::internal::parent_path(path)),
+            ),
+        };
+        if let Some(tree) = self.tree_for_workspace(workspace_id, side) {
+            tree.collapse(&path);
+        }
+        if let Some(parent) = parent {
+            self.refresh_tree_branches(workspace_id, side, Some(&[parent]), cx);
+        }
+        if self.selected_workspace_id.as_deref() == Some(workspace_id) {
+            match side {
+                PathTarget::Local => self.local_selection.clear(),
+                PathTarget::Remote => self.remote_selection.clear(),
+            }
+            self.refresh_from_context(cx);
+        }
+        cx.notify();
+    }
+
     fn tree_for_workspace(&mut self, id: &str, target: PathTarget) -> Option<&mut DirectoryTree> {
         let projection = self.projections.get_mut(id)?;
         Some(match target {

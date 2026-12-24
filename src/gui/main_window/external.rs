@@ -54,6 +54,7 @@ fn main_window_options(window_settings: MainWindowSettings, cx: &mut App) -> Win
         WindowBounds::Windowed(centered_bounds)
     });
     options.window_min_size = Some(min_size);
+    options.is_resizable = true;
     options.titlebar = Some(TitlebarOptions {
         title: Some(SharedString::from("gpui_remote")),
         appears_transparent: true,

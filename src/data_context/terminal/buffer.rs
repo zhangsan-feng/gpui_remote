@@ -376,18 +376,21 @@ mod core {
         pub(super) fn append_grid_text(&self, rows: std::ops::Range<i32>, text: &mut String) {
             let grid = self.terminal.grid();
             for row in rows {
-                let line = &grid[Line(row)];
-                for cell in line.into_iter().take(line.line_length().0) {
-                    if cell
-                        .flags
-                        .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
-                    {
-                        continue;
-                    }
-                    text.push(cell.c);
-                    if let Some(zerowidth) = cell.zerowidth() {
-                        text.extend(zerowidth);
-                    }
+                self.append_grid_row_text(row, grid[Line(row)].line_length().0, text);
+            }
+        }
+
+        pub(super) fn append_grid_row_text(&self, row: i32, columns: usize, text: &mut String) {
+            for cell in (&self.terminal.grid()[Line(row)]).into_iter().take(columns) {
+                if cell
+                    .flags
+                    .intersects(Flags::WIDE_CHAR_SPACER | Flags::LEADING_WIDE_CHAR_SPACER)
+                {
+                    continue;
+                }
+                text.push(cell.c);
+                if let Some(zerowidth) = cell.zerowidth() {
+                    text.extend(zerowidth);
                 }
             }
         }

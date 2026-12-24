@@ -159,10 +159,21 @@ pub(crate) async fn listen_local_directory(
                 let target = match kind {
                     LocalWatchKind::File => task_remote_root.clone(),
                     LocalWatchKind::Directory => {
-                        let relative = path
-                            .strip_prefix(&task_local_root)
-                            .map(|path| path.to_string_lossy().replace('\\', "/"))
-                            .unwrap_or_default();
+                        let relative = match path.strip_prefix(&task_local_root) {
+                            Ok(relative) => relative
+                                .components()
+                                .map(|component| component.as_os_str().to_string_lossy())
+                                .collect::<Vec<_>>()
+                                .join("/"),
+                            Err(error) => {
+                                log::warn!(
+                                    "SFTP watcher path outside watched root: path={}, root={}, error={error}",
+                                    path.display(),
+                                    task_local_root.display()
+                                );
+                                continue;
+                            }
+                        };
                         if relative.is_empty() {
                             task_remote_root.clone()
                         } else {

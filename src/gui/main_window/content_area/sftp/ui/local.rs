@@ -1,6 +1,6 @@
 use super::super::core::TreeRow;
 use super::super::{
-    DeleteLocalEntry, DragPreviewRemoteToLocalItem, SetUploadIgnored, SftpView,
+    DeleteLocalEntry, DragPreviewRemoteToLocalItem, RenameEntry, RenameTarget, SetUploadIgnored, SftpView,
     StopWatchingLocalPath, UploadLocalEntry, WatchLocalPath,
 };
 use super::{PathTarget, sync_tree_list};
@@ -176,6 +176,10 @@ impl SftpView {
                         ),
                     ),
             )
+            .drag_over::<DragPreviewRemoteToLocalItem>({
+                let panel_highlight = colors.primary.opacity(0.06);
+                move |style, _, _, _| style.bg(panel_highlight)
+            })
             .on_drop(
                 cx.listener(|this, dragged: &DragPreviewRemoteToLocalItem, _, cx| {
                     for item in &dragged.items {
@@ -229,6 +233,9 @@ impl SftpView {
                         }),
                     );
                 }
+                if paths.len() == 1 {
+                    menu = menu.menu("重命名", Box::new(RenameEntry(RenameTarget::Local(path.clone()))));
+                }
                 let menu = menu.menu("删除", Box::new(DeleteLocalEntry(paths)));
                 if is_watching {
                     menu.menu("停止监听", Box::new(StopWatchingLocalPath(path)))
@@ -266,6 +273,10 @@ impl SftpView {
         let release_view = view.clone();
         let release_out_view = view.clone();
         let release_path = path.clone();
+        let drop_download_view = view.clone();
+        let drop_target_dir = path.clone();
+        let drop_bg = colors.primary.opacity(0.18);
+        let drop_border = colors.primary;
         h_flex()
             .id(format!("sftp-local-{}", entry.path))
             .h(px(38.))
@@ -282,6 +293,25 @@ impl SftpView {
             .hover(|style| style.bg(ui_colors.list_hover))
             .when(watched, move |this| this.bg(watched_background))
             .when(selected, |this| this.bg(ui_colors.list_active))
+            .when(is_directory, |this| {
+                this.drag_over::<DragPreviewRemoteToLocalItem>(move |style, _, _, _| {
+                    style.bg(drop_bg).border_1().border_color(drop_border)
+                })
+                .on_drop(move |dragged: &DragPreviewRemoteToLocalItem, _, cx| {
+                    let _ = drop_download_view.update(cx, |this, cx| {
+                        for item in &dragged.items {
+                            this.download_file_to(
+                                item.path.clone(),
+                                item.name.clone(),
+                                item.size,
+                                item.is_directory,
+                                Some(drop_target_dir.clone()),
+                                cx,
+                            );
+                        }
+                    });
+                })
+            })
             .cursor_pointer()
             .child(Self::entry_name(
                 entry.clone(),

@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::{Arc, Mutex, MutexGuard},
 };
 
@@ -16,6 +16,8 @@ use crate::{
     domain::sftp::{TransferIgnorePaths, TransferIgnoreRules},
     infrastructure::{security, storage::derive::sqlite_drive::SqliteDrive},
 };
+
+mod local_paths;
 
 const SIDEBAR_ORDER: &str = "sidebar_position ASC, created_at DESC, rowid ASC";
 const GROUP_ORDER: &str = "sidebar_position ASC, name COLLATE NOCASE, id";
@@ -485,7 +487,7 @@ impl SessionStorageRepository {
                     let local_path = row
                         .get::<_, Option<String>>(0)?
                         .filter(|path| !path.is_empty())
-                        .map(PathBuf::from);
+                        .map(|path| dunce::simplified(Path::new(&path)).to_owned());
                     let remote_path = row
                         .get::<_, Option<String>>(1)?
                         .filter(|path| !path.is_empty());
@@ -516,7 +518,9 @@ impl SessionStorageRepository {
                 paths
                     .into_iter()
                     .map(|path| {
-                        path.into_os_string()
+                        dunce::simplified(&path)
+                            .to_owned()
+                            .into_os_string()
                             .into_string()
                             .map_err(|_| anyhow::anyhow!("本地忽略路径不是有效 UTF-8"))
                     })
@@ -528,6 +532,9 @@ impl SessionStorageRepository {
         let transaction = drive
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if is_upload {
+            local_paths::normalize_upload_rules(&transaction, id)?;
+        }
         let statement = if ignored {
             "INSERT INTO session_transfer_ignores (session_id, is_upload, path) VALUES (?1, ?2, ?3)
              ON CONFLICT(session_id, is_upload, path) DO NOTHING"
@@ -551,7 +558,7 @@ impl SessionStorageRepository {
             .connection
             .execute(
                 "UPDATE sessions SET sftp_local_path = ?2 WHERE id = ?1",
-                params![id, path.display().to_string()],
+                params![id, dunce::simplified(path).display().to_string()],
             )
             .context("save SFTP local directory to SQLite")?;
         Ok(())
@@ -578,7 +585,9 @@ fn read_transfer_ignores(connection: &Connection, id: &str) -> Result<TransferIg
     while let Some(row) = rows.next()? {
         let path = row.get::<_, String>(1)?;
         if row.get(0)? {
-            rules.uploads.insert(PathBuf::from(path));
+            rules
+                .uploads
+                .insert(dunce::simplified(Path::new(&path)).to_owned());
         } else {
             rules.downloads.insert(path);
         }

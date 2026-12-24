@@ -37,14 +37,9 @@ mod keyboard {
             _: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            if let Some(index) = self
-                .active_command_menu()
-                .map(|menu| menu.selected.unwrap_or(0))
-                && self.accept_command_history(index, cx)
-            {
-                return;
-            }
+            self.dismiss_command_menu(cx);
             self.send_action_input(b"\t");
+            cx.stop_propagation();
         }
 
         pub(in crate::gui::main_window::content_area::ssh) fn paste_terminal(

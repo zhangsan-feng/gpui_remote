@@ -15,6 +15,7 @@ pub(crate) type SftpCancellationCallback<'a> = Box<dyn Fn() -> bool + Send + Syn
 pub(crate) trait SftpConnection: Send + Sync {
     fn canonicalize<'a>(&'a self, path: &'a str) -> SftpFuture<'a, String>;
     fn read_directory<'a>(&'a self, path: &'a str) -> SftpFuture<'a, Vec<SftpEntry>>;
+    fn rename_path<'a>(&'a self, old_path: &'a str, new_path: &'a str) -> SftpFuture<'a, ()>;
     fn delete_paths<'a>(&'a self, items: &'a [RemoteDeleteItem]) -> SftpFuture<'a, ()>;
     fn upload_path<'a>(
         &'a self,
@@ -34,6 +35,11 @@ pub(crate) trait SftpConnection: Send + Sync {
         is_cancelled: SftpCancellationCallback<'a>,
     ) -> SftpTransferFuture<'a>;
     fn close(&self) -> SftpFuture<'_, ()>;
+    /// Persistent transports resolve this future when the protocol stream ends.
+    /// FTP/FTPS open a separate connection for each operation.
+    fn wait_closed(&self) -> SftpFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -31,6 +31,12 @@ impl InfrastructureContext {
         })
     }
 
+    pub(crate) fn rename_local_path(&self, old_path: PathBuf, new_path: PathBuf) -> LocalFsFuture<()> {
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || core::rename_local_path(&old_path, &new_path)).await?
+        })
+    }
+
     pub(crate) fn delete_path(&self, path: PathBuf) -> LocalFsFuture<()> {
         Box::pin(async move {
             tokio::task::spawn_blocking(move || core::delete_local_path(&path)).await?

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::{
     application::{
         ApplicationResult,
@@ -79,6 +81,18 @@ impl SftpApplication {
             .map_err(|error| format!("读取本地磁盘失败: {error:#}"))
     }
 
+    pub(crate) async fn rename_local_path_checked(
+        &self, workspace_id: String, path: PathBuf, name: String,
+    ) -> ApplicationResult<()> {
+        self.rename_local_entry(&workspace_id, path, name).await
+    }
+
+    pub(crate) async fn rename_remote_path_checked(
+        &self, workspace_id: String, path: String, name: String,
+    ) -> ApplicationResult<()> {
+        self.rename_remote_entry(&workspace_id, path, name).await
+    }
+
     pub(crate) async fn delete_local_paths_checked(
         &self,
         workspace_id: String,
@@ -128,9 +142,29 @@ impl SftpApplication {
         workspace_id: String,
         local_paths: Vec<String>,
     ) -> ApplicationResult<SftpTransferSummary> {
-        self.upload(&workspace_id, local_paths)
-            .await
-            .map(mapping::map_transfer_summary)
+        self.enqueue_uploads(
+            &workspace_id,
+            local_paths.into_iter().map(PathBuf::from).collect(),
+            None,
+            None,
+        )
+        .map(mapping::map_transfer_summary)
+    }
+
+    pub(crate) fn upload_local_paths(
+        &self,
+        workspace_id: &str,
+        local_paths: Vec<PathBuf>,
+        target_remote_directory: Option<String>,
+        expected_remote_path: Option<&str>,
+    ) -> ApplicationResult<SftpTransferSummary> {
+        self.enqueue_uploads(
+            workspace_id,
+            local_paths,
+            target_remote_directory,
+            expected_remote_path,
+        )
+        .map(mapping::map_transfer_summary)
     }
 
     pub(crate) async fn download_checked(
@@ -147,8 +181,9 @@ impl SftpApplication {
         &self,
         workspace_id: String,
         remote_path: String,
+        target_local_directory: Option<PathBuf>,
     ) -> ApplicationResult<SftpTransferSummary> {
-        self.download_entries(&workspace_id, vec![remote_path], true)
+        self.download_entries(&workspace_id, vec![remote_path], target_local_directory, true)
             .await
             .map(mapping::map_transfer_summary)
     }

@@ -12,6 +12,13 @@ impl TerminalView {
         if self.command_menu.as_ref().map(|menu| &menu.suggestions) == suggestions {
             return;
         }
+        if let Some(suggestions) = suggestions {
+            log::debug!(
+                target: "gpui_remote::terminal_pty",
+                "SSH command history menu received {} candidates",
+                suggestions.commands.len()
+            );
+        }
         self.command_menu = suggestions.cloned().map(|suggestions| TerminalCommandMenu {
             suggestions,
             selected: None,
@@ -66,7 +73,7 @@ impl TerminalView {
         true
     }
 
-    pub(in crate::gui::main_window::content_area::ssh) fn accept_command_history(
+    fn accept_command_history(
         &mut self,
         index: usize,
         cx: &mut Context<Self>,

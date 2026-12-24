@@ -137,6 +137,21 @@ impl SftpConnection for FtpConnection {
         Box::pin(async move { read_directory(&mut self.session().await?, path).await })
     }
 
+    fn rename_path<'a>(&'a self, old_path: &'a str, new_path: &'a str) -> SftpFuture<'a, ()> {
+        Box::pin(async move {
+            validate_argument(old_path)?;
+            validate_argument(new_path)?;
+            let (parent, name) = new_path.rsplit_once('/').context("无效的 FTP 目标路径")?;
+            let parent = if parent.is_empty() { "/" } else { parent };
+            let mut stream = self.session().await?;
+            let entries = read_directory(&mut stream, parent).await?;
+            ensure!(!entries.iter().any(|entry| entry.name.eq_ignore_ascii_case(name)),
+                "目标名称已存在: {new_path}");
+            timeout(FTP_TIMEOUT, stream.rename(old_path, new_path)).await?
+                .with_context(|| format!("重命名 FTP 路径 {old_path} 失败"))
+        })
+    }
+
     fn delete_paths<'a>(&'a self, items: &'a [RemoteDeleteItem]) -> SftpFuture<'a, ()> {
         Box::pin(async move {
             let mut stream = self.session().await?;

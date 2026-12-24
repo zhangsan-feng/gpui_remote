@@ -31,6 +31,43 @@ pub(super) async fn run_sftp_session(
     let sftp: Arc<dyn SftpConnection> =
         Arc::from(INFRASTRUCTURE.connect_sftp(&workspace_id, &profile).await?);
 
+    let mut transfer_tasks = JoinSet::new();
+    // Monitor the actual protocol stream independently of directory/transfer IO.
+    // Dropping the command-loop future also wakes any pending request caller.
+    let connection_lost = tokio::select! {
+        biased;
+        _ = sftp.wait_closed() => true,
+        _ = run_sftp_commands(&workspace_id, &sftp, initial_remote_path, &mut commands, &model, &mut transfer_tasks) => false,
+    };
+    commands.close();
+    drop(commands);
+    transfer_tasks.abort_all();
+    while let Some(result) = transfer_tasks.join_next().await {
+        if let Err(error) = result {
+            log::debug!("SFTP transfer task ended: {error}");
+        }
+    }
+    if connection_lost {
+        log::warn!("SFTP protocol stream closed: workspace_id={workspace_id}");
+    }
+    model.set_disconnected(connection_lost.then(|| "SFTP 连接已断开".to_owned()));
+    if let Err(error) = sftp.close().await {
+        log::debug!(
+            "SFTP protocol adapter close failed: workspace_id={workspace_id}, error={error:#}"
+        );
+    }
+    log::debug!("SFTP runtime stopped: workspace_id={workspace_id}");
+    Ok(())
+}
+
+async fn run_sftp_commands(
+    workspace_id: &str,
+    sftp: &Arc<dyn SftpConnection>,
+    initial_remote_path: Option<String>,
+    commands: &mut mpsc::UnboundedReceiver<SftpCommand>,
+    model: &Arc<SftpModel>,
+    transfer_tasks: &mut JoinSet<()>,
+) {
     let initial_path = initial_remote_path.as_deref().unwrap_or(".");
     let directory = match open_remote_directory(sftp.as_ref(), initial_path).await {
         Ok(directory) => directory,
@@ -38,22 +75,13 @@ pub(super) async fn run_sftp_session(
     };
     model.set_remote_directory(directory);
 
-    let mut transfer_tasks = JoinSet::new();
     let mut transfer_locks = HashMap::<String, Arc<Mutex<()>>>::new();
     loop {
         tokio::select! {
             command = commands.recv() => {
                 let command = match command {
                     Some(command) => command,
-                    None => {
-                        transfer_tasks.abort_all();
-                        while let Some(result) = transfer_tasks.join_next().await {
-                            if let Err(error) = result {
-                                log::debug!("SFTP 传输任务结束: {error}");
-                            }
-                        }
-                        break;
-                    }
+                    None => break,
                 };
                 match command {
                     SftpCommand::ChangeRemoteDirectory { path, complete } => {
@@ -163,6 +191,24 @@ pub(super) async fn run_sftp_session(
                             complete,
                         ));
                     }
+                    SftpCommand::Rename { old_path, new_path, complete } => {
+                        let refresh_path = model.snapshot().path;
+                        let generation = model.remote_refresh_generation(&refresh_path);
+                        log::debug!("SFTP 远程重命名: workspace_id={workspace_id}, old={old_path}, new={new_path}");
+                        let result = sftp.rename_path(&old_path, &new_path).await;
+                        match result {
+                            Ok(()) => {
+                                if let Some(generation) = generation {
+                                    refresh_remote_directory(sftp.as_ref(), &model, &refresh_path, generation, None).await;
+                                }
+                                let _ = complete.send(Ok(()));
+                            }
+                            Err(error) => {
+                                log::warn!("SFTP 远程重命名失败: workspace_id={workspace_id}, error={error:#}");
+                                let _ = complete.send(Err(format!("{error:#}")));
+                            }
+                        }
+                    }
                     SftpCommand::Delete {
                         items,
                         refresh_path,
@@ -182,15 +228,7 @@ pub(super) async fn run_sftp_session(
                             );
                         }
                     }
-                    SftpCommand::Disconnect => {
-                        transfer_tasks.abort_all();
-                        while let Some(result) = transfer_tasks.join_next().await {
-                            if let Err(error) = result {
-                                log::debug!("SFTP 传输任务结束: {error}");
-                            }
-                        }
-                        break;
-                    }
+                    SftpCommand::Disconnect => break,
                 }
             }
             result = transfer_tasks.join_next(), if !transfer_tasks.is_empty() => {
@@ -200,18 +238,6 @@ pub(super) async fn run_sftp_session(
             }
         }
     }
-
-    if let Err(error) = sftp.close().await {
-        log::debug!(
-            "SFTP protocol adapter close failed: workspace_id={workspace_id}, error={error:#}"
-        );
-    }
-    model.update(|snapshot| {
-        snapshot.status = TerminalStatus::Disconnected;
-        snapshot.loading = false;
-    });
-    log::debug!("SFTP runtime stopped: workspace_id={workspace_id}");
-    Ok(())
 }
 
 async fn open_remote_directory(sftp: &dyn SftpConnection, path: &str) -> Result<SftpSnapshot> {

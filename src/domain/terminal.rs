@@ -154,8 +154,6 @@ pub(crate) struct TerminalCommandSuggestions {
 
 pub(crate) struct TerminalCommandEcho {
     pub(crate) row: u64,
-    pub(crate) prompt: String,
-    pub(crate) command: String,
+    pub(crate) text: String,
     pub(crate) active: bool,
-    pub(crate) at_end: bool,
 }

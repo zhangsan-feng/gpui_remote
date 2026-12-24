@@ -121,9 +121,7 @@ impl SettingsOperationWindow {
                             .justify_center()
                             .text_color(colors.foreground)
                             .hover(|style| style.bg(danger.opacity(0.12)).text_color(danger))
-                            .on_click(cx.listener(|_, _, window, _| {
-                                window.remove_window();
-                            }))
+                            .on_click(|_, window, cx| super::core::close_window(window, cx))
                             .child("×"),
                     ),
             )

@@ -1,6 +1,67 @@
 use gpui_kit::*;
 
 use super::SettingsOperationWindow;
+use crate::{
+    application::{APPLICATION, run_application},
+    domain::window::SettingsWindowSize,
+    gui::component::window::window_center_options,
+};
+
+pub(super) fn window_options(window: &mut Window, cx: &App) -> WindowOptions {
+    let saved = APPLICATION.window.settings_window_size();
+    let min_size = size(
+        px(SettingsWindowSize::MIN_WIDTH),
+        px(SettingsWindowSize::MIN_HEIGHT),
+    );
+    let mut opening_size = size(px(saved.width), px(saved.height));
+    let display = window.display(cx);
+    if let Some(display) = &display {
+        let available = display.visible_bounds().size;
+        opening_size.width = opening_size.width.min(available.width).max(min_size.width);
+        opening_size.height = opening_size
+            .height
+            .min(available.height)
+            .max(min_size.height);
+    }
+    let mut options = window_center_options(window, opening_size, min_size);
+    if let (Some(display), Some(WindowBounds::Windowed(bounds))) =
+        (display, &mut options.window_bounds)
+    {
+        let available = display.visible_bounds();
+        bounds.origin.x = bounds
+            .origin
+            .x
+            .min(available.right() - opening_size.width)
+            .max(available.left());
+        bounds.origin.y = bounds
+            .origin
+            .y
+            .min(available.bottom() - opening_size.height)
+            .max(available.top());
+        options.display_id = Some(display.id());
+    }
+    options
+}
+
+pub(super) fn window_size(window: &Window) -> Option<SettingsWindowSize> {
+    let WindowBounds::Windowed(bounds) = window.window_bounds() else {
+        return None;
+    };
+    Some(SettingsWindowSize {
+        width: bounds.size.width.as_f32(),
+        height: bounds.size.height.as_f32(),
+    })
+}
+
+pub(super) fn close_window(window: &mut Window, cx: &mut App) {
+    cx.spawn(async |_| {
+        if let Err(error) = run_application(APPLICATION.window.save_settings_window_size()).await {
+            log::warn!("保存设置与服务窗口尺寸失败: {error}");
+        }
+    })
+    .detach();
+    window.remove_window();
+}
 
 impl SettingsOperationWindow {
     pub(super) fn reset_font_color(

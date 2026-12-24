@@ -79,10 +79,17 @@ pub(crate) fn initialize(log_dir: impl AsRef<Path>, date_format: &str) -> [Worke
         .level_for("gpui_remote::application::lan_sync", log::LevelFilter::Debug)
         .level_for("gpui_remote::terminal_pty", log::LevelFilter::Debug)
         .level_for(
+            "gpui_remote::application::ssh::core::command_history",
+            log::LevelFilter::Debug,
+        )
+        .level_for(
             "gpui_remote::data_context::terminal::buffer",
             log::LevelFilter::Debug,
         )
         .level_for("gpui_remote::infrastructure::ftp", log::LevelFilter::Debug)
+        .level_for("gpui_remote::infrastructure::local_fs", log::LevelFilter::Debug)
+        .level_for("gpui_remote::infrastructure::sftp::conn", log::LevelFilter::Debug)
+        .level_for("gpui_remote::infrastructure::sftp::transfer", log::LevelFilter::Debug)
         .level_for(
             "gpui_remote::application::sftp::core::remote",
             log::LevelFilter::Debug,

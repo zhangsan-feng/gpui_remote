@@ -1,7 +1,7 @@
 use super::{
-    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteGroup, DeleteSession, DragSource,
-    DraggedSidebarItem, EditSession, MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent,
-    SessionDropTarget, tree::SidebarRow,
+    CloseSshTunnel, ConnectSession, ConnectSftpSession, CopySessionName, DeleteGroup,
+    DeleteSession, DragSource, DraggedSidebarItem, EditSession, MoveToGroup, OpenSshTunnel,
+    RenameGroup, SessionComponent, SessionDropTarget, tree::SidebarRow,
 };
 use crate::domain::session::{ConnectionProtocol, SessionGroup, SessionGroupPlacement};
 use crate::gui::component::session_tree::indent;
@@ -120,6 +120,7 @@ impl SessionComponent {
             .on_action(cx.listener(Self::create_active_sftp_session))
             .on_action(cx.listener(Self::open_ssh_tunnel))
             .on_action(cx.listener(Self::close_ssh_tunnel))
+            .on_action(cx.listener(Self::copy_session_name))
             .on_action(cx.listener(Self::edit_session))
             .on_action(cx.listener(Self::move_to_group))
             .on_action(cx.listener(Self::rename_group))
@@ -431,11 +432,7 @@ impl SessionComponent {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let colors = cx.theme().colors;
-        let display_name = if session.name.trim().is_empty() {
-            session.host.clone()
-        } else {
-            session.name.clone()
-        };
+        let display_name = Self::session_display_name(session);
         let session_id = session.id.clone();
         let drag_owner = cx.entity();
         let hover_id = session.id.clone();
@@ -611,6 +608,11 @@ impl SessionComponent {
                     | None => menu,
                 };
                 menu.menu_with_icon(
+                    "复制会话名称",
+                    IconName::Copy,
+                    Box::new(CopySessionName(session_id.clone())),
+                )
+                .menu_with_icon(
                     "编辑",
                     IconName::Settings2,
                     Box::new(EditSession(session_id.clone())),

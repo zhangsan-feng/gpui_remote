@@ -3,14 +3,13 @@ use crate::gui::component::window::window_center_options;
 use gpui_kit::*;
 
 pub(crate) fn open_about_window(window: &mut Window, cx: &mut App) {
-    let mut options = window_center_options(window, size(px(400.), px(220.)));
+    let mut options = window_center_options(window, size(px(400.), px(220.)), size(px(350.), px(160.)));
     options.kind = WindowKind::Normal;
     options.titlebar = Some(TitlebarOptions {
         title: Some("关于".into()),
         appears_transparent: false,
         traffic_light_position: None,
     });
-    options.is_resizable = false;
     options.is_minimizable = false;
 
     let opening = cx.open_window(options, |window, cx| {

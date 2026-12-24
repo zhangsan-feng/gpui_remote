@@ -13,7 +13,7 @@ pub(super) use crate::domain::sftp::{FileSignature, SyncDecision};
 
 pub(super) fn from_remote(metadata: &RemoteMetadata) -> FileSignature {
     FileSignature::new(
-        metadata.is_dir(),
+        metadata.file_type().is_dir(),
         metadata.len(),
         metadata.size.and(metadata.mtime).map(u64::from),
     )

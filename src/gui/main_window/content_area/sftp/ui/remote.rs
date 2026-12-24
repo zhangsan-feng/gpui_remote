@@ -1,7 +1,7 @@
 use super::super::core::TreeRow;
 use super::super::{
     DeleteRemoteEntry, DownloadRemoteEntry, DragPreviewLocalToRemoteItem,
-    DragPreviewRemoteToLocalItem, RemoteDeleteItem, RemoteTransferItem, SetDownloadIgnored,
+    DragPreviewRemoteToLocalItem, RemoteDeleteItem, RemoteTransferItem, RenameEntry, RenameTarget, SetDownloadIgnored,
     SftpView,
 };
 use super::{PathTarget, sync_tree_list};
@@ -30,6 +30,7 @@ impl SftpView {
         let ignore_rules = snapshot.ignore_rules.clone();
         let remote = snapshot.remote.clone();
         let connected = snapshot.status == "connected";
+        let can_upload_drop = connected && !remote.loading && !remote.path.is_empty();
         let rows = self.directory_rows(PathTarget::Remote, &remote.entries);
         let items = rows
             .iter()
@@ -55,6 +56,8 @@ impl SftpView {
                 .collect::<Vec<_>>();
             let view = cx.weak_entity();
             let row_ignore_rules = ignore_rules.clone();
+            let row_workspace_id = workspace_id.clone();
+            let row_remote_path = remote.path.clone();
             list(
                 self.remote_list_state.clone(),
                 move |index, _, cx| match rows.get(index).cloned() {
@@ -73,6 +76,9 @@ impl SftpView {
                             selected,
                             ignored,
                             selected_items.clone(),
+                            can_upload_drop,
+                            row_workspace_id.clone(),
+                            row_remote_path.clone(),
                             cx,
                         )
                     }
@@ -136,13 +142,26 @@ impl SftpView {
                         )
                     }),
             )
-            .on_drop(
-                cx.listener(|this, dragged: &DragPreviewLocalToRemoteItem, _, cx| {
-                    for path in &dragged.paths {
-                        this.upload_file(path.clone(), cx);
+            .when(can_upload_drop, |this| {
+                let destination = remote.path.clone();
+                let drop_workspace_id = workspace_id.clone();
+                let panel_highlight = colors.primary.opacity(0.06);
+                let external_highlight = colors.primary.opacity(0.10);
+                this.drag_over::<DragPreviewLocalToRemoteItem>(move |style, _, _, _| {
+                    style.bg(panel_highlight)
+                })
+                .on_drop(
+                    cx.listener(|this, dragged: &DragPreviewLocalToRemoteItem, window, cx| {
+                        this.upload_paths(&dragged.paths, None, window, cx);
+                    }),
+                )
+                .drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(external_highlight))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                    if this.selected_workspace_id == drop_workspace_id {
+                        this.upload_paths(paths.paths(), Some(destination.clone()), window, cx);
                     }
-                }),
-            )
+                }))
+            })
             .when_some(remote.error.clone(), |this, error| {
                 this.child(self.error_bar(error, cx))
             })
@@ -213,6 +232,9 @@ impl SftpView {
                         items: items.clone(),
                     }),
                 );
+                if items.len() == 1 {
+                    menu = menu.menu("重命名", Box::new(RenameEntry(RenameTarget::Remote(path.clone()))));
+                }
                 if let Some(workspace_id) = &workspace_id {
                     let ignored = !items
                         .iter()
@@ -239,6 +261,7 @@ impl SftpView {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn remote_row(
         entry: SftpEntrySummary,
         depth: usize,
@@ -247,6 +270,9 @@ impl SftpView {
         selected: bool,
         ignored: bool,
         selected_items: Vec<RemoteTransferItem>,
+        can_upload_drop: bool,
+        workspace_id: Option<String>,
+        current_remote_path: String,
         cx: &mut App,
     ) -> AnyElement {
         let colors = cx.theme();
@@ -260,6 +286,12 @@ impl SftpView {
         let release_view = view.clone();
         let release_out_view = view.clone();
         let release_path = path.clone();
+        let drop_upload_view = view.clone();
+        let drop_external_view = view.clone();
+        let drop_target_path = path.clone();
+        let drop_external_target_path = path.clone();
+        let drop_bg = colors.primary.opacity(0.18);
+        let drop_border = colors.primary;
         let drag_items = if selected {
             selected_items
         } else {
@@ -281,6 +313,38 @@ impl SftpView {
             .border_color(colors.border)
             .hover(|style| style.bg(ui_colors.list_hover))
             .when(selected, |this| this.bg(ui_colors.list_active))
+            .when(is_directory && can_upload_drop, |this| {
+                this.drag_over::<DragPreviewLocalToRemoteItem>(move |style, _, _, _| {
+                    style.bg(drop_bg).border_1().border_color(drop_border)
+                })
+                .on_drop(move |dragged: &DragPreviewLocalToRemoteItem, window, cx| {
+                    let _ = drop_upload_view.update(cx, |this, cx| {
+                        this.upload_paths_to(
+                            &dragged.paths,
+                            Some(drop_target_path.clone()),
+                            None,
+                            window,
+                            cx,
+                        );
+                    });
+                })
+                .drag_over::<ExternalPaths>(move |style, _, _, _| {
+                    style.bg(drop_bg).border_1().border_color(drop_border)
+                })
+                .on_drop(move |paths: &ExternalPaths, window, cx| {
+                    let _ = drop_external_view.update(cx, |this, cx| {
+                        if this.selected_workspace_id == workspace_id {
+                            this.upload_paths_to(
+                                paths.paths(),
+                                Some(drop_external_target_path.clone()),
+                                Some(current_remote_path.clone()),
+                                window,
+                                cx,
+                            );
+                        }
+                    });
+                })
+            })
             .cursor_pointer()
             .child(Self::entry_name(
                 entry.clone(),

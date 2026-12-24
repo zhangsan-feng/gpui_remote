@@ -1,20 +1,10 @@
-use alacritty_terminal::{
-    grid::Dimensions,
-    index::Line,
-    term::{TermMode, cell::LineLength},
-};
+use alacritty_terminal::{grid::Dimensions, term::TermMode};
 
-use crate::domain::terminal::{TerminalCommandEcho, shell_prompt};
+use crate::domain::terminal::TerminalCommandEcho;
 
 use super::TerminalBuffer;
 
 impl TerminalBuffer {
-    pub(crate) fn shell_line_editing(&self) -> bool {
-        let mode = self.terminal.mode();
-        mode.contains(TermMode::BRACKETED_PASTE)
-            && !mode.intersects(TermMode::ALT_SCREEN | TermMode::VI)
-    }
-
     pub(crate) fn command_echo(&self, submitted_row: Option<u64>) -> Option<TerminalCommandEcho> {
         if self
             .terminal
@@ -38,9 +28,10 @@ impl TerminalBuffer {
         if start < first_row || start > last_row {
             return None;
         }
+        let original_start = start;
         while start > first_row && self.line_wraps(start - 1) {
             start -= 1;
-            if cursor_row - start > 128 {
+            if original_start - start > 128 {
                 return None;
             }
         }
@@ -55,46 +46,16 @@ impl TerminalBuffer {
                 return None;
             }
         }
-        let mut text = String::new();
-        self.append_grid_text(start..end + 1, &mut text);
-        let prompt_end = command_prompt_end(&text)?;
         let active = (start..=end).contains(&cursor_row);
-        Some(TerminalCommandEcho {
-            row,
-            prompt: text[..prompt_end].to_owned(),
-            command: text[prompt_end..].trim_matches(' ').to_owned(),
-            active,
-            at_end: active
-                && cursor_row == end
-                && (cursor.input_needs_wrap
-                    || cursor.point.column >= grid[Line(end)].line_length()),
-        })
+        let mut text = String::new();
+        if active {
+            // Only read through the input cursor. A shell can show status text to its right.
+            self.append_grid_text(start..cursor_row, &mut text);
+            let cursor_column = cursor.point.column.0 + usize::from(cursor.input_needs_wrap);
+            self.append_grid_row_text(cursor_row, cursor_column, &mut text);
+        } else {
+            self.append_grid_text(start..end + 1, &mut text);
+        }
+        Some(TerminalCommandEcho { row, text, active })
     }
-}
-
-fn command_prompt_end(text: &str) -> Option<usize> {
-    if let Some((_, end)) = shell_prompt(text) {
-        return Some(end);
-    }
-    if let Some((prompt, rest)) = text.strip_prefix('[').and_then(|text| text.split_once(']'))
-        && let Some((user, host_and_path)) = prompt.split_once('@')
-        && !user.is_empty()
-        && host_and_path
-            .split_once(' ')
-            .is_some_and(|(host, path)| !host.is_empty() && !path.is_empty())
-        && rest.starts_with(['$', '#', '%'])
-        && rest[1..].chars().next().is_none_or(|ch| ch == ' ')
-    {
-        return Some(prompt.len() + 3);
-    }
-    let rest = text
-        .strip_prefix("bash-")
-        .or_else(|| text.strip_prefix("sh-"))?;
-    let (version, command) = rest.split_once(['$', '#'])?;
-    (!version.is_empty()
-        && version
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b'.')
-        && command.chars().next().is_none_or(|ch| ch == ' '))
-    .then_some(text.len() - command.len())
 }

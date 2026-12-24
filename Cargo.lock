@@ -3403,7 +3403,7 @@ dependencies = [
 
 [[package]]
 name = "gpui_remote"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "aes-gcm",
  "alacritty_terminal",
@@ -3413,6 +3413,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "dunce",
  "embed-resource",
  "fern",
  "gpui-kit",

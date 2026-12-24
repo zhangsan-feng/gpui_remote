@@ -20,17 +20,22 @@ impl SftpApplication {
             .await
             .map_err(|error| format!("{error:#}"))?;
         let parent = if path.is_absolute() {
-            &path
+            dunce::simplified(&path)
         } else {
             &resolved_path
         };
         let entries = entries
             .into_iter()
             .map(|entry| SftpEntrySummary {
-                path: parent
-                    .join(entry.path.file_name().unwrap_or(entry.name.as_ref()))
-                    .to_string_lossy()
-                    .into_owned(),
+                path: if parent == resolved_path
+                    || !crate::domain::sftp::is_valid_local_file_name(&entry.name)
+                {
+                    entry.path
+                } else {
+                    parent.join(entry.path.file_name().unwrap_or(entry.name.as_ref()))
+                }
+                .to_string_lossy()
+                .into_owned(),
                 name: entry.name,
                 is_directory: entry.is_directory,
                 size: entry.size,
@@ -224,7 +229,11 @@ impl SftpApplication {
         workspace_id: &str,
         local_path: PathBuf,
     ) -> Result<LocalWatchSummary, String> {
+        let local_path = dunce::simplified(&local_path).to_owned();
         let runtime = self.runtime(workspace_id)?;
+        if runtime.commands.is_closed() {
+            return Err("SFTP 连接已关闭".to_owned());
+        }
         let workspace = DATA_CONTEXT
             .workspace_summary(workspace_id)
             .filter(|workspace| workspace.protocol.is_file_transfer())
@@ -258,15 +267,16 @@ impl SftpApplication {
             watch.stop();
             return Err(format!("SFTP 会话已关闭: {workspace_id}"));
         }
-        if !runtime.model.add_watch(summary.clone()) {
-            watch.stop();
-            return Err(format!("SFTP 工作区数据已关闭: {workspace_id}"));
-        }
-        if let Some(previous) = self
+        let mut watchers = self
             .inner
             .local_watchers
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if runtime.commands.is_closed() || !runtime.model.add_watch(summary.clone()) {
+            watch.stop();
+            return Err(format!("SFTP 工作区数据已关闭: {workspace_id}"));
+        }
+        if let Some(previous) = watchers
             .entry(workspace_id.to_owned())
             .or_default()
             .insert(local_path, watch)
@@ -282,6 +292,7 @@ impl SftpApplication {
         workspace_id: &str,
         local_path: &Path,
     ) -> Result<(), String> {
+        let local_path = dunce::simplified(local_path);
         self.ensure_workspace(workspace_id)?;
         let runtime = self.runtime(workspace_id)?;
         let removed = {

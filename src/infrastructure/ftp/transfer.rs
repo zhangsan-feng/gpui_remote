@@ -312,34 +312,8 @@ fn transfer_outcome(entries: &[Entry]) -> SftpTransferOutcome {
 
 fn validate_local_name(name: &str) -> Result<()> {
     ensure!(
-        !matches!(name, "" | "." | ".."),
-        "FTP 文件名为空或指向上级目录"
+        crate::domain::sftp::is_valid_local_file_name(name),
+        "FTP 文件名无法保存到本地: {name}"
     );
-    #[cfg(windows)]
-    {
-        ensure!(
-            !name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
-                && !name.ends_with([' ', '.']),
-            "FTP 文件名不能用于 Windows: {name}"
-        );
-        let stem = name
-            .split('.')
-            .next()
-            .unwrap_or(name)
-            .trim_end()
-            .to_ascii_uppercase();
-        ensure!(
-            !matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-                && !["COM", "LPT"]
-                    .iter()
-                    .any(
-                        |prefix| stem.strip_prefix(prefix).is_some_and(|number| matches!(
-                            number,
-                            "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                        ))
-                    ),
-            "FTP 文件名使用了 Windows 保留名称: {name}"
-        );
-    }
     Ok(())
 }

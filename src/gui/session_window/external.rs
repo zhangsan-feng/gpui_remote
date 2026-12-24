@@ -47,7 +47,7 @@ pub(crate) fn open_edit_session_window<T: 'static>(
 
 fn open_session_window(profile: Option<SessionProfile>, window: &mut Window, cx: &mut App) {
     let editing = profile.is_some();
-    let mut options = window_center_options(window, size(px(680.), px(540.)));
+    let mut options = window_center_options(window, size(px(680.), px(540.)), size(px(620.), px(420.)));
     options.titlebar = Some(TitlebarOptions {
         title: Some(
             if editing {
@@ -61,7 +61,6 @@ fn open_session_window(profile: Option<SessionProfile>, window: &mut Window, cx:
         traffic_light_position: None,
     });
     options.kind = WindowKind::Dialog;
-    options.is_resizable = false;
     options.is_minimizable = false;
 
     cx.open_window(options, move |window, cx| {

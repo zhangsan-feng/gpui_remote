@@ -25,11 +25,15 @@ pub fn window_center(window: &mut Window, window_size: Size<Pixels>) -> WindowBo
     WindowBounds::Windowed(bounds)
 }
 
-pub fn window_center_options(window: &mut Window, window_size: Size<Pixels>) -> WindowOptions {
+pub fn window_center_options(
+    window: &mut Window,
+    window_size: Size<Pixels>,
+    min_size: Size<Pixels>,
+) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(window_center(window, window_size)),
-        window_min_size: Some(window_size),
-        is_resizable: false,
+        window_min_size: Some(min_size),
+        is_resizable: true,
         kind: WindowKind::Dialog,
         focus: true,
         titlebar: Some(TitlebarOptions {

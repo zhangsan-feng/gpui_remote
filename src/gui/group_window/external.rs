@@ -16,7 +16,7 @@ pub(in crate::gui) fn open(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
-    let mut options = window_center_options(window, size(px(480.), px(510.)));
+    let mut options = window_center_options(window, size(px(480.), px(510.)), size(px(400.), px(360.)));
     options.titlebar = Some(TitlebarOptions {
         title: Some(
             if session.is_some() {
@@ -46,7 +46,7 @@ pub(in crate::gui) fn open_edit(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<Root>>> {
-    let mut options = window_center_options(window, size(px(450.), px(245.)));
+    let mut options = window_center_options(window, size(px(450.), px(245.)), size(px(380.), px(220.)));
     options.titlebar = Some(TitlebarOptions {
         title: Some(
             match kind {

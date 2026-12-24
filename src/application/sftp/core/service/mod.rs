@@ -1,4 +1,5 @@
 mod directory;
+mod rename;
 mod transfer;
 
 use std::{
@@ -103,9 +104,10 @@ impl SftpApplication {
             let (commands, command_receiver) = mpsc::unbounded_channel();
             let task_model = model.clone();
             let runtime_workspace_id = workspace_id.clone();
+            let weak_inner = Arc::downgrade(&self.inner);
             let task = tokio::spawn(async move {
                 if let Err(error) = remote::run_sftp_session(
-                    runtime_workspace_id,
+                    runtime_workspace_id.clone(),
                     profile,
                     initial_remote_path,
                     command_receiver,
@@ -115,6 +117,9 @@ impl SftpApplication {
                 {
                     log::warn!("SFTP 运行时结束并进入失败状态: {error:#}");
                     task_model.set_failed(format!("{error:#}"));
+                }
+                if let Some(inner) = weak_inner.upgrade() {
+                    inner.stop_all_local_directory_listeners(&runtime_workspace_id);
                 }
             });
             runtimes.insert(
@@ -179,7 +184,9 @@ impl SftpApplication {
         let runtime = self.runtime(workspace_id)?;
         let _navigation = runtime.navigation.lock().await;
         self.ensure_workspace(workspace_id)?;
-        runtime.model.set_loading();
+        if runtime.commands.is_closed() || !runtime.model.set_loading() {
+            return Err("SFTP 连接已关闭".to_owned());
+        }
         let (complete, result) = oneshot::channel();
         runtime
             .commands
@@ -250,7 +257,7 @@ impl SftpApplication {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(workspace_id);
-        self.stop_all_local_directory_listeners(workspace_id);
+        self.inner.stop_all_local_directory_listeners(workspace_id);
         let Some(runtime) = runtime else {
             return Err(format!("SFTP 会话不存在: {workspace_id}"));
         };
@@ -273,10 +280,11 @@ impl SftpApplication {
             }
         }
     }
+}
 
+impl SftpApplicationInner {
     fn stop_all_local_directory_listeners(&self, workspace_id: &str) {
         if let Some(watches) = self
-            .inner
             .local_watchers
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

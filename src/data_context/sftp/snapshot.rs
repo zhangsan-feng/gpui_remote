@@ -68,7 +68,10 @@ fn map_transfer_info(transfer: &TransferRecord) -> SftpTransferInfo {
             local_path,
             is_directory,
             ..
-        } => (local_path.display().to_string(), *is_directory),
+        } => (
+            dunce::simplified(local_path).display().to_string(),
+            *is_directory,
+        ),
         TransferRequest::Download {
             remote_path,
             is_directory,

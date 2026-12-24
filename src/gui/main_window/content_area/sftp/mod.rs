@@ -116,6 +116,16 @@ struct DragPreviewRemoteToLocalItem {
     items: Vec<RemoteTransferItem>,
 }
 
+#[derive(Clone, PartialEq, Eq, Deserialize)]
+enum RenameTarget {
+    Local(PathBuf),
+    Remote(String),
+}
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = sftp, no_json)]
+struct RenameEntry(RenameTarget);
+
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = sftp, no_json)]
 struct DeleteLocalEntry(Vec<PathBuf>);

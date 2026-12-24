@@ -4,6 +4,42 @@ use std::{
     time::SystemTime,
 };
 
+/// Validate a single local filename, never a path supplied by a remote server.
+pub(crate) fn is_valid_local_file_name(name: &str) -> bool {
+    if matches!(name, "" | "." | "..") || name.contains(['/', '\0']) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        if name.contains(['\\', ':', '<', '>', '"', '|', '?', '*'])
+            || name.ends_with([' ', '.'])
+            || name.chars().any(|ch| ch <= '\u{1f}')
+        {
+            return false;
+        }
+        let stem = name
+            .split('.')
+            .next()
+            .unwrap_or(name)
+            .trim_end_matches(' ')
+            .to_ascii_uppercase();
+        if matches!(
+            stem.as_str(),
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+        ) || ["COM", "LPT"].iter().any(|prefix| {
+            stem.strip_prefix(prefix).is_some_and(|suffix| {
+                matches!(
+                    suffix,
+                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                )
+            })
+        }) {
+            return false;
+        }
+    }
+    true
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TransferIgnoreRules {
     pub(crate) uploads: HashSet<PathBuf>,
@@ -20,7 +56,7 @@ impl TransferIgnoreRules {
         !self.uploads.is_empty()
             && path
                 .ancestors()
-                .any(|ancestor| self.uploads.contains(ancestor))
+                .any(|ancestor| self.uploads.contains(dunce::simplified(ancestor)))
     }
 
     pub(crate) fn ignores_download(&self, mut path: &str) -> bool {

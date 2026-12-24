@@ -11,8 +11,8 @@ use crate::{
 };
 
 use super::{
-    CloseSshTunnel, ConnectSession, ConnectSftpSession, DeleteGroup, DeleteSession, EditSession,
-    MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent,
+    CloseSshTunnel, ConnectSession, ConnectSftpSession, CopySessionName, DeleteGroup,
+    DeleteSession, EditSession, MoveToGroup, OpenSshTunnel, RenameGroup, SessionComponent,
 };
 
 impl SessionComponent {
@@ -70,6 +70,26 @@ impl SessionComponent {
                     ssh_protocol
                 };
                 self.open_workspace(session, protocol, cx);
+            }
+            Err(error) => self.set_error(error, cx),
+        }
+    }
+
+    pub(super) fn copy_session_name(
+        &mut self,
+        action: &CopySessionName,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.find_session_in_projection(&action.0) {
+            Ok(session) => {
+                let name = Self::session_display_name(&session);
+                log::debug!(
+                    "sidebar_copy_session_name session_id={} bytes={}",
+                    session.id,
+                    name.len()
+                );
+                crate::gui::component::clipboard::write_text(name, cx);
             }
             Err(error) => self.set_error(error, cx),
         }

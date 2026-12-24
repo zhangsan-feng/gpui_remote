@@ -4,7 +4,9 @@ use super::{conn, transfer};
 
 use anyhow::{Context as _, Result, bail};
 use russh::{Disconnect, client};
-use russh_sftp::client::SftpSession;
+use russh_sftp::client::{Config as SftpConfig, SftpSession};
+
+const SFTP_REQUEST_TIMEOUT_SECS: u64 = 60;
 
 use crate::{
     application::ports::{
@@ -77,26 +79,46 @@ pub(super) fn connect<'a>(
             .await
             .context("创建 SFTP 会话通道失败")?;
         conn::request_sftp_subsystem(&mut channel, workspace_id).await?;
+        let (stream, closed) = conn::ObservedStream::new(channel.into_stream());
         let sftp = Arc::new(
-            SftpSession::new(channel.into_stream())
-                .await
-                .context("初始化 SFTP 协议失败")?,
+            SftpSession::new_with_config(
+                stream,
+                SftpConfig {
+                    request_timeout_secs: SFTP_REQUEST_TIMEOUT_SECS,
+                    ..SftpConfig::default()
+                },
+            )
+            .await
+            .context("初始化 SFTP 协议失败")?,
         );
         log::debug!(
             "SFTP infrastructure connected: workspace_id={workspace_id}, host={}, port={}",
             profile.host,
             profile.port
         );
-        Ok(Box::new(RusshSftpConnection { sftp, session }) as Box<dyn SftpConnection>)
+        Ok(Box::new(RusshSftpConnection {
+            sftp,
+            session,
+            closed,
+        }) as Box<dyn SftpConnection>)
     })
 }
 
 struct RusshSftpConnection {
     sftp: Arc<SftpSession>,
     session: client::Handle<conn::SftpClientHandler>,
+    closed: tokio::sync::watch::Receiver<()>,
 }
 
 impl SftpConnection for RusshSftpConnection {
+    fn wait_closed(&self) -> SftpFuture<'_, ()> {
+        let mut closed = self.closed.clone();
+        Box::pin(async move {
+            let _ = closed.changed().await;
+            Ok(())
+        })
+    }
+
     fn canonicalize<'a>(&'a self, path: &'a str) -> SftpFuture<'a, String> {
         Box::pin(async move {
             self.sftp
@@ -108,6 +130,21 @@ impl SftpConnection for RusshSftpConnection {
 
     fn read_directory<'a>(&'a self, path: &'a str) -> SftpFuture<'a, Vec<SftpEntry>> {
         Box::pin(async move { scan_remote_directory(&self.sftp, path).await })
+    }
+
+    fn rename_path<'a>(&'a self, old_path: &'a str, new_path: &'a str) -> SftpFuture<'a, ()> {
+        Box::pin(async move {
+            use russh_sftp::{client::error::Error, protocol::StatusCode};
+            match self.sftp.symlink_metadata(new_path).await {
+                Ok(_) => bail!("目标名称已存在: {new_path}"),
+                Err(Error::Status(status)) if status.status_code == StatusCode::NoSuchFile => {}
+                Err(error) => return Err(error).context("检查远程目标名称失败"),
+            }
+            self.sftp
+                .rename(old_path, new_path)
+                .await
+                .with_context(|| format!("重命名远程路径 {old_path} 失败"))
+        })
     }
 
     fn delete_paths<'a>(&'a self, items: &'a [RemoteDeleteItem]) -> SftpFuture<'a, ()> {
@@ -190,7 +227,7 @@ async fn scan_remote_directory(sftp: &SftpSession, path: &str) -> Result<Vec<Sft
             SftpEntry {
                 name: entry.file_name(),
                 path: entry.path(),
-                is_directory: metadata.is_dir(),
+                is_directory: metadata.file_type().is_dir(),
                 size: metadata.len(),
                 modified_at: metadata.mtime,
             }
@@ -229,7 +266,7 @@ async fn delete_remote_path(
             if name == "." || name == ".." {
                 continue;
             }
-            if child.metadata().is_dir() {
+            if child.metadata().file_type().is_dir() {
                 pending.push(child.path());
             } else {
                 let child_path = child.path();

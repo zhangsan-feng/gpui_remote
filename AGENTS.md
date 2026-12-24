@@ -30,12 +30,7 @@ mod.rs(类型定义、子模块声明、初始化)
 
 服务端 按照ddd的架构设计实现 http服务 使用 get 和 post 禁止使用其他的rest 规范
 
-
-
 ## 定位问题 定位问题优先看日志 没有日志添加日志排查 src\infrastructure\logging.rs 使用 level_for 开启模块debug日志
-## 编写计划文档 plan.md
-当前完成的进度
-当前的计划
 
 ## 项目架构
 

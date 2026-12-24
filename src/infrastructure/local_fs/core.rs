@@ -54,7 +54,7 @@ pub(super) fn scan_local_directory(path: &Path) -> Result<(PathBuf, Vec<LocalEnt
                 };
                 Some(LocalEntry {
                     name: entry.file_name().to_string_lossy().into_owned(),
-                    path: entry.path(),
+                    path: dunce::simplified(&entry.path()).to_owned(),
                     is_directory: metadata.is_dir(),
                     size: metadata.len(),
                     modified_at: metadata.modified().ok(),
@@ -72,7 +72,52 @@ pub(super) fn scan_local_directory(path: &Path) -> Result<(PathBuf, Vec<LocalEnt
             .cmp(&left.is_directory)
             .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
     });
-    Ok((path, entries))
+    let resolved = dunce::simplified(&path).to_owned();
+    log::debug!(
+        "Local directory resolved: raw={}, normalized={}",
+        path.display(),
+        resolved.display()
+    );
+    Ok((resolved, entries))
+}
+
+pub(super) fn rename_local_path(old_path: &Path, new_path: &Path) -> Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows::{Win32::Storage::FileSystem::MoveFileW, core::PCWSTR};
+        // Keep extended-length paths at the Win32 API boundary, without
+        // canonicalizing the final component (which may be a symlink).
+        let parent = old_path
+            .parent()
+            .context("Missing source parent")?
+            .canonicalize()?;
+        let old = parent.join(old_path.file_name().context("Missing source name")?);
+        let new = if old_path.parent() == new_path.parent() {
+            parent
+        } else {
+            new_path
+                .parent()
+                .context("Missing destination parent")?
+                .canonicalize()?
+        }
+        .join(new_path.file_name().context("Missing destination name")?);
+        let old: Vec<u16> = old.as_os_str().encode_wide().chain(Some(0)).collect();
+        let new: Vec<u16> = new.as_os_str().encode_wide().chain(Some(0)).collect();
+        // MoveFileW does not replace an existing destination.
+        unsafe { MoveFileW(PCWSTR(old.as_ptr()), PCWSTR(new.as_ptr())) }
+            .with_context(|| format!("重命名本地路径 {} 失败", old_path.display()))
+    }
+    #[cfg(not(windows))]
+    {
+        match fs::symlink_metadata(new_path) {
+            Ok(_) => anyhow::bail!("目标名称已存在: {}", new_path.display()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error).context("检查本地目标名称失败"),
+        }
+        fs::rename(old_path, new_path)
+            .with_context(|| format!("重命名本地路径 {} 失败", old_path.display()))
+    }
 }
 
 pub(super) fn delete_local_path(path: &Path) -> Result<()> {

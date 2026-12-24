@@ -34,6 +34,10 @@ struct CloseSshTunnel(String);
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = left_session, no_json)]
+struct CopySessionName(String);
+
+#[derive(Action, Clone, PartialEq, Eq, Deserialize)]
+#[action(namespace = left_session, no_json)]
 struct EditSession(String);
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]

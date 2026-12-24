@@ -81,12 +81,6 @@ impl TerminalModel {
             .flatten()
     }
 
-    pub(super) fn shell_line_editing(&self) -> bool {
-        DATA_CONTEXT
-            .with_terminal_buffer(&self.workspace_id, |buffer| buffer.shell_line_editing())
-            .unwrap_or(false)
-    }
-
     pub(crate) fn scroll(&self, lines: i32) -> bool {
         DATA_CONTEXT
             .with_terminal_buffer(&self.workspace_id, |buffer| buffer.scroll(lines))

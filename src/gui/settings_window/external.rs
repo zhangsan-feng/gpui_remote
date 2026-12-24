@@ -1,5 +1,4 @@
 use super::SettingsOperationWindow;
-use crate::gui::component::window::window_center_options;
 use gpui_kit::*;
 
 pub(crate) fn open_settings_window(window: &mut Window, cx: &mut App) {
@@ -7,7 +6,7 @@ pub(crate) fn open_settings_window(window: &mut Window, cx: &mut App) {
 }
 
 fn open_settings_section(section: super::SettingsSection, window: &mut Window, cx: &mut App) {
-    let mut options = window_center_options(window, size(px(980.), px(680.)));
+    let mut options = super::core::window_options(window, cx);
     options.titlebar = Some(TitlebarOptions {
         title: None,
         appears_transparent: true,
@@ -15,12 +14,11 @@ fn open_settings_section(section: super::SettingsSection, window: &mut Window, c
     });
     options.window_decorations = Some(WindowDecorations::Client);
     options.kind = WindowKind::Dialog;
-    options.is_resizable = false;
     options.is_minimizable = false;
 
     let opening = cx.open_window(options, move |window, cx| {
-        window.on_window_should_close(cx, |window, _| {
-            window.remove_window();
+        window.on_window_should_close(cx, |window, cx| {
+            super::core::close_window(window, cx);
             false
         });
         let settings = cx.new(|cx| {

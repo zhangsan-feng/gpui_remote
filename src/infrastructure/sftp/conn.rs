@@ -1,8 +1,75 @@
-use std::time::Duration;
+use std::{
+    io,
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
 
 use crate::infrastructure::storage::verify_host_key;
 use anyhow::{Context as _, Result, bail};
 use russh::{Channel, ChannelMsg, client};
+use tokio::{
+    io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
+};
+
+/// Observe EOF, IO errors, and protocol shutdown even when the underlying SSH
+/// transport stays alive. The codec owns both halves of this stream.
+pub(super) struct ObservedStream<S> {
+    inner: S,
+    lifetime: watch::Sender<()>,
+}
+
+impl<S> ObservedStream<S> {
+    pub(super) fn new(inner: S) -> (Self, watch::Receiver<()>) {
+        let (lifetime, closed) = watch::channel(());
+        (Self { inner, lifetime }, closed)
+    }
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for ObservedStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let had_capacity = buf.remaining() != 0;
+        let result = Pin::new(&mut self.inner).poll_read(cx, buf);
+        if matches!(&result, Poll::Ready(Err(_)))
+            || (matches!(&result, Poll::Ready(Ok(())))
+                && had_capacity
+                && buf.filled().len() == before)
+        {
+            log::debug!("SFTP stream read terminated: {result:?}");
+            self.lifetime.send_replace(());
+        }
+        result
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for ObservedStream<S> {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let result = Pin::new(&mut self.inner).poll_write(cx, buf);
+        if matches!(&result, Poll::Ready(Err(_))) {
+            log::debug!("SFTP stream write terminated: {result:?}");
+            self.lifetime.send_replace(());
+        }
+        result
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 pub(super) struct SftpClientHandler {
     pub(super) endpoint: String,

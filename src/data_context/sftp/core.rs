@@ -123,13 +123,16 @@ impl SftpModel {
 
     pub(crate) fn add_watch(&self, watch: SftpWatchSummary) -> bool {
         self.edit_state(move |state| {
+            if state.remote.status != TerminalStatus::Connected {
+                return (false, false);
+            }
             state
                 .watches
                 .retain(|existing| existing.local_path != watch.local_path);
             state.watches.push(watch);
-            ((), true)
+            (true, true)
         })
-        .is_some()
+        .unwrap_or(false)
     }
 
     pub(crate) fn remove_watch(&self, local_path: &str) -> bool {
@@ -153,14 +156,21 @@ impl SftpModel {
         self.update(move |snapshot| *snapshot = directory);
     }
 
-    pub(crate) fn set_loading(&self) {
-        let _ = self.edit_state(|state| {
+    pub(crate) fn set_loading(&self) -> bool {
+        self.edit_state(|state| {
+            if matches!(
+                state.remote.status,
+                TerminalStatus::Disconnected | TerminalStatus::Failed
+            ) {
+                return (false, false);
+            }
             state.remote_navigation_generation = state.remote_navigation_generation.wrapping_add(1);
             state.remote.loading = true;
             state.remote.error = None;
             state.remote_revision = state.remote_revision.wrapping_add(1);
-            ((), true)
-        });
+            (true, true)
+        })
+        .unwrap_or(false)
     }
 
     pub(crate) fn remote_refresh_generation(&self, path: &str) -> Option<u64> {
@@ -188,10 +198,33 @@ impl SftpModel {
     }
 
     pub(crate) fn set_failed(&self, error: String) {
-        self.update(|snapshot| {
-            snapshot.status = TerminalStatus::Failed;
-            snapshot.loading = false;
-            snapshot.error = Some(error);
+        self.finish_connection(TerminalStatus::Failed, Some(error));
+    }
+
+    pub(crate) fn set_disconnected(&self, error: Option<String>) {
+        self.finish_connection(TerminalStatus::Disconnected, error);
+    }
+
+    fn finish_connection(&self, status: TerminalStatus, error: Option<String>) {
+        let _ = self.edit_state(move |state| {
+            state.remote.status = status;
+            state.remote.loading = false;
+            state.remote.error = error.clone();
+            state.remote_navigation_generation = state.remote_navigation_generation.wrapping_add(1);
+            state.remote_revision = state.remote_revision.wrapping_add(1);
+            state.watches.clear();
+            for transfer in &mut state.transfers {
+                if is_transfer_cancellable(&transfer.status) {
+                    transfer.status = "失败".to_owned();
+                    transfer.speed = 0;
+                    transfer.error = Some(
+                        error
+                            .clone()
+                            .unwrap_or_else(|| "SFTP 连接已关闭".to_owned()),
+                    );
+                }
+            }
+            ((), true)
         });
     }
 

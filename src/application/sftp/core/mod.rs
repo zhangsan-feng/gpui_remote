@@ -37,6 +37,11 @@ enum SftpCommand {
         is_directory: bool,
         complete: oneshot::Sender<bool>,
     },
+    Rename {
+        old_path: String,
+        new_path: String,
+        complete: oneshot::Sender<Result<(), String>>,
+    },
     Delete {
         items: Vec<RemoteDeleteItem>,
         refresh_path: String,

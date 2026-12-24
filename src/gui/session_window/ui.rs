@@ -367,9 +367,16 @@ impl SessionOperationWindow {
                             ),
                     )
                     .child(match self.section {
-                        FormSection::Connection => self.connection_panel(cx),
-                        FormSection::Proxy => self.proxy_panel(cx),
-                        FormSection::SshTunnel => self.ssh_tunnel_panel(cx),
+                        FormSection::Connection => v_flex()
+                            .id("session-connection-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .child(self.connection_panel(cx).flex_none().min_h(px(440.)))
+                            .into_any_element(),
+                        FormSection::Proxy => self.proxy_panel(cx).into_any_element(),
+                        FormSection::SshTunnel => self.ssh_tunnel_panel(cx).into_any_element(),
                     }),
             )
             .when_some(self.error.clone(), |this, error| {

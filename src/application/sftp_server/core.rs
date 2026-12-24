@@ -527,7 +527,12 @@ fn lexical_path(root: &Path, path: &str) -> Result<PathBuf, SftpServerError> {
                     return Err(SftpServerError::PermissionDenied);
                 }
             }
-            component => relative.push(component),
+            component => {
+                if !crate::domain::sftp::is_valid_local_file_name(component) {
+                    return Err(SftpServerError::PermissionDenied);
+                }
+                relative.push(component);
+            }
         }
     }
     Ok(root.join(relative))

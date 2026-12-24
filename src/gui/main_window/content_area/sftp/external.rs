@@ -13,7 +13,7 @@ impl SftpView {
         if !self.projections.contains_key(workspace_id) {
             return;
         }
-        self.refresh_workspace_from_context(&DATA_CONTEXT, workspace_id);
+        self.refresh_workspace_from_context(&DATA_CONTEXT, workspace_id, cx);
         if self.selected_workspace_id.as_deref() == Some(workspace_id) {
             cx.notify();
         }
@@ -25,7 +25,12 @@ impl SftpView {
         }
     }
 
-    fn refresh_workspace_from_context(&mut self, context: &DataContext, workspace_id: &str) {
+    fn refresh_workspace_from_context(
+        &mut self,
+        context: &DataContext,
+        workspace_id: &str,
+        cx: &mut Context<Self>,
+    ) {
         let snapshot = match context.sftp_workspace_snapshot(workspace_id) {
             Some(snapshot) => snapshot,
             None => {
@@ -38,7 +43,36 @@ impl SftpView {
             self.local = snapshot.local.clone();
             self.transfers = snapshot.transfers.clone();
         }
+        let mut completed_remote_parents = Vec::new();
+        let mut completed_local_parents = Vec::new();
         if let Some(projection) = self.projections.get_mut(workspace_id) {
+            for transfer in &snapshot.transfers {
+                if transfer.status != "已完成" {
+                    continue;
+                }
+                let was_completed = projection
+                    .snapshot
+                    .transfers
+                    .iter()
+                    .find(|previous| previous.id == transfer.id)
+                    .is_some_and(|previous| previous.status == "已完成");
+                if was_completed {
+                    continue;
+                }
+                if transfer.direction == "上传" {
+                    let parent = super::internal::parent_path(&transfer.target);
+                    if !completed_remote_parents.contains(&parent) {
+                        completed_remote_parents.push(parent);
+                    }
+                } else if transfer.direction == "下载"
+                    && let Some(parent) = std::path::Path::new(&transfer.target).parent()
+                {
+                    let parent = parent.to_string_lossy().into_owned();
+                    if !completed_local_parents.contains(&parent) {
+                        completed_local_parents.push(parent);
+                    }
+                }
+            }
             if projection.snapshot.local.path != snapshot.local.path {
                 projection.local_tree.clear();
             }
@@ -51,6 +85,22 @@ impl SftpView {
                 }
             }
             projection.snapshot = snapshot;
+        }
+        if !completed_remote_parents.is_empty() {
+            self.refresh_tree_branches(
+                workspace_id,
+                super::ui::PathTarget::Remote,
+                Some(&completed_remote_parents),
+                cx,
+            );
+        }
+        if !completed_local_parents.is_empty() {
+            self.refresh_tree_branches(
+                workspace_id,
+                super::ui::PathTarget::Local,
+                Some(&completed_local_parents),
+                cx,
+            );
         }
     }
 
@@ -105,7 +155,7 @@ impl SftpView {
         }
         let has_refresh = !refresh_workspaces.is_empty();
         for workspace_id in refresh_workspaces {
-            self.refresh_workspace_from_context(&context, workspace_id);
+            self.refresh_workspace_from_context(context, workspace_id, cx);
         }
         if selection_changed || has_refresh {
             cx.notify();

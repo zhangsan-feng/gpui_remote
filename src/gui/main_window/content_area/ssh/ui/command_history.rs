@@ -65,17 +65,12 @@ impl TerminalView {
                         .w_full()
                         .px_2()
                         .rounded_sm()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(colors.muted))
                         .child(
                             div()
                                 .min_w_0()
                                 .truncate()
                                 .child(SharedString::from(commands[index].clone())),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.accept_command_history(index, cx);
-                        }));
+                        );
                     if selected {
                         row.bg(colors.selection)
                     } else {

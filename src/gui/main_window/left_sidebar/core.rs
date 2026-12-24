@@ -91,6 +91,14 @@ impl SessionComponent {
             .with_context(|| format!("top_session not found: {id}"))
             .cloned()
     }
+
+    pub(super) fn session_display_name(session: &SessionSummary) -> String {
+        if session.name.trim().is_empty() {
+            session.host.clone()
+        } else {
+            session.name.clone()
+        }
+    }
 }
 
 impl SessionComponent {

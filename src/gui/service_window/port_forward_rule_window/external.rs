@@ -8,15 +8,17 @@ pub(crate) fn open_rule_window(
     window: &mut Window,
     cx: &mut App,
 ) {
-    let mut options =
-        crate::gui::component::window::window_center_options(window, size(px(460.), px(520.)));
+    let mut options = crate::gui::component::window::window_center_options(
+        window,
+        size(px(460.), px(520.)),
+        size(px(400.), px(420.)),
+    );
     options.titlebar = Some(TitlebarOptions {
         title: Some("端口转发规则".into()),
         appears_transparent: false,
         traffic_light_position: None,
     });
     options.kind = WindowKind::Dialog;
-    options.is_resizable = false;
     options.is_minimizable = false;
     let opening = cx.open_window(options, move |window, cx| {
         window.on_window_should_close(cx, |window, _| {

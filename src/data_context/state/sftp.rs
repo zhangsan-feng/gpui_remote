@@ -79,6 +79,7 @@ pub(crate) enum TransferRequest {
     Download {
         workspace_id: String,
         remote_path: String,
+        local_directory: PathBuf,
         file_name: String,
         total_size: u64,
         is_directory: bool,

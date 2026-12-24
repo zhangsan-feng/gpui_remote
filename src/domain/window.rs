@@ -5,6 +5,37 @@ pub const DEFAULT_MAIN_WINDOW_HEIGHT: f32 = 900.0;
 pub const MIN_MAIN_WINDOW_WIDTH: f32 = 1200.0;
 pub const MIN_MAIN_WINDOW_HEIGHT: f32 = 700.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SettingsWindowSize {
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+}
+
+impl Default for SettingsWindowSize {
+    fn default() -> Self {
+        Self {
+            width: 980.0,
+            height: 680.0,
+        }
+    }
+}
+
+impl SettingsWindowSize {
+    pub(crate) const MIN_WIDTH: f32 = 800.0;
+    pub(crate) const MIN_HEIGHT: f32 = 600.0;
+
+    pub(crate) fn normalized(self) -> Option<Self> {
+        let valid = self.width.is_finite()
+            && self.height.is_finite()
+            && self.width > 0.0
+            && self.height > 0.0;
+        valid.then(|| Self {
+            width: self.width.round().max(Self::MIN_WIDTH),
+            height: self.height.round().max(Self::MIN_HEIGHT),
+        })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct MainWindowSettings {

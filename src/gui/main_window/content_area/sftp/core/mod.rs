@@ -236,44 +236,52 @@ impl SftpView {
         Ok(())
     }
 
-    pub(super) fn upload_file(&mut self, local_path: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn upload_paths(
+        &mut self,
+        paths: &[PathBuf],
+        expected_remote_path: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.upload_paths_to(paths, None, expected_remote_path, window, cx);
+    }
+
+    pub(super) fn upload_paths_to(
+        &mut self,
+        paths: &[PathBuf],
+        target_remote_directory: Option<String>,
+        expected_remote_path: Option<String>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace_id) = self.selected_workspace_id.clone() else {
             return;
         };
-        self.upload_file_for_workspace(&workspace_id, local_path, cx);
-    }
-
-    pub(super) fn upload_file_for_workspace(
-        &mut self,
-        workspace_id: &str,
-        local_path: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.projections.contains_key(workspace_id) {
+        if paths.is_empty() || !self.projections.contains_key(&workspace_id) {
             return;
         }
-        let application = crate::application::APPLICATION.clone();
-        let task_workspace_id = workspace_id.to_owned();
-        let path_text = local_path.display().to_string();
+        let paths = paths.to_vec();
+        let window_handle = window.window_handle();
         cx.spawn(async move |this, cx| {
-            match crate::application::run_application(async move {
-                application
-                    .sftp
-                    .upload_checked(task_workspace_id, vec![path_text])
-                    .await
+            if let Err(error) = run_application(async move {
+                APPLICATION.sftp.upload_local_paths(
+                    &workspace_id,
+                    paths,
+                    target_remote_directory,
+                    expected_remote_path.as_deref(),
+                )
             })
             .await
             {
-                Ok(_) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.refresh_from_context(cx);
-                        cx.notify();
-                    });
-                }
-                Err(error) => {
-                    log::warn!("SFTP 上传请求失败: {error}");
-                }
+                log::warn!("SFTP 上传请求失败: {error}");
+                let _ = cx.update_window(window_handle, |_, window, cx| {
+                    window.push_notification(Notification::error(error), cx);
+                });
             }
+            let _ = this.update(cx, |this, cx| {
+                this.refresh_from_context(cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -286,6 +294,18 @@ impl SftpView {
         is_directory: bool,
         cx: &mut Context<Self>,
     ) {
+        self.download_file_to(remote_path, file_name, total_size, is_directory, None, cx);
+    }
+
+    pub(super) fn download_file_to(
+        &mut self,
+        remote_path: String,
+        file_name: String,
+        total_size: u64,
+        is_directory: bool,
+        target_local_directory: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(workspace_id) = self.selected_workspace_id.clone() else {
             return;
         };
@@ -295,6 +315,7 @@ impl SftpView {
             file_name,
             total_size,
             is_directory,
+            target_local_directory,
             cx,
         );
     }
@@ -306,6 +327,7 @@ impl SftpView {
         file_name: String,
         total_size: u64,
         is_directory: bool,
+        target_local_directory: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
         if !self.projections.contains_key(workspace_id) {
@@ -314,9 +336,17 @@ impl SftpView {
         let application = crate::application::APPLICATION.clone();
         let task_workspace_id = workspace_id.to_owned();
         cx.spawn(async move |this, cx| {
-            match crate::application::run_application(async move { application
-                .sftp.download_expanded_entry(task_workspace_id, remote_path)
-                .await }).await
+            match crate::application::run_application(async move {
+                application
+                    .sftp
+                    .download_expanded_entry(
+                        task_workspace_id,
+                        remote_path,
+                        target_local_directory,
+                    )
+                    .await
+            })
+            .await
             {
                 Ok(_) => {
                     let _ = this.update(cx, |this, cx| {
@@ -410,12 +440,10 @@ impl SftpView {
     pub(super) fn upload_local_entry(
         &mut self,
         action: &UploadLocalEntry,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for path in &action.0 {
-            self.upload_file(path.clone(), cx);
-        }
+        self.upload_paths(&action.0, None, window, cx);
     }
 
     pub(super) fn download_remote_entry(

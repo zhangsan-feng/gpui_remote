@@ -51,6 +51,18 @@ impl SettingsOperationWindow {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe_global::<theme::TerminalAppearance>(|_, cx| cx.notify())
             .detach();
+        let mut last_size = core::window_size(window);
+        cx.observe_window_bounds(window, move |_, window, _| {
+            if let Some(size) = core::window_size(window)
+                && last_size != Some(size)
+            {
+                last_size = Some(size);
+                crate::application::APPLICATION
+                    .window
+                    .record_settings_window_size(size);
+            }
+        })
+        .detach();
 
         let color_picker = cx.new(|cx| {
             ColorPickerState::new(window, cx)

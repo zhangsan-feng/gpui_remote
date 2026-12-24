@@ -1,6 +1,7 @@
 mod local;
 mod path_dialog_title_bar;
 mod remote;
+mod rename_dialog;
 mod select_path_dialog;
 mod selection;
 
@@ -59,6 +60,7 @@ impl SftpView {
                     .child(self.remote_panel(snapshot, cx)),
             );
         v_flex()
+            .on_action(cx.listener(Self::open_rename_dialog))
             .on_action(cx.listener(Self::delete_local_entry))
             .on_action(cx.listener(Self::delete_remote_entry))
             .on_action(cx.listener(Self::upload_local_entry))
@@ -382,6 +384,8 @@ impl SftpView {
         let progress = record.progress.clamp(0., 1.);
         let transfer_id = record.id;
         let context_view = view;
+        let is_failed = record.status == "失败";
+        let error_text = record.error;
         h_flex()
             .id(format!("sftp-transfer-row-{transfer_id}"))
             .h(px(38.))
@@ -392,15 +396,38 @@ impl SftpView {
             .border_color(colors.border)
             .text_xs()
             .child(div().w(px(72.)).child(record.direction))
-            .child(div().flex_1().min_w_0().child(record.name).truncate())
-            .child(
-                div()
+            .child(div().flex_1().min_w_0().pr_2().child(record.name).truncate())
+            .child(match error_text {
+                Some(error) if is_failed => v_flex()
                     .flex_1()
                     .min_w_0()
+                    .pr_2()
+                    .overflow_hidden()
+                    .justify_center()
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(colors.muted_foreground)
+                            .truncate()
+                            .child(record.target),
+                    )
+                    .child(
+                        div()
+                            .min_w_0()
+                            .text_color(colors.danger)
+                            .truncate()
+                            .child(error),
+                    )
+                    .into_any_element(),
+                _ => div()
+                    .flex_1()
+                    .min_w_0()
+                    .pr_2()
                     .text_color(colors.muted_foreground)
                     .child(record.target)
-                    .truncate(),
-            )
+                    .truncate()
+                    .into_any_element(),
+            })
             .child(
                 h_flex()
                     .w(px(180.))
@@ -428,7 +455,12 @@ impl SftpView {
                     .text_color(colors.muted_foreground)
                     .child(Self::format_transfer_speed(record.speed_bytes_per_second)),
             )
-            .child(div().w(px(86.)).child(record.status))
+            .child(
+                div()
+                    .w(px(86.))
+                    .when(is_failed, |this| this.text_color(colors.danger))
+                    .child(record.status),
+            )
             .on_mouse_down(MouseButton::Right, move |_, _, cx| {
                 let _ = context_view.update(cx, |this, cx| {
                     this.transfer_context_id = Some(transfer_id);

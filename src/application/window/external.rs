@@ -1,6 +1,9 @@
 use std::collections::BTreeSet;
 
-use crate::{domain::window::MainWindowSettings, infrastructure::INFRASTRUCTURE};
+use crate::{
+    domain::window::{MainWindowSettings, SettingsWindowSize},
+    infrastructure::INFRASTRUCTURE,
+};
 
 use super::{WindowApplication, core::normalize};
 
@@ -14,6 +17,13 @@ impl WindowApplication {
                 MainWindowSettings::default()
             });
         let settings = normalize(settings);
+        let settings_window_size = INFRASTRUCTURE
+            .load_settings_window_size()
+            .await
+            .unwrap_or_else(|error| {
+                log::warn!("读取设置与服务窗口尺寸失败，使用默认尺寸: {error}");
+                SettingsWindowSize::default()
+            });
         let collapsed_session_groups = INFRASTRUCTURE
             .load_collapsed_session_groups()
             .await
@@ -27,6 +37,8 @@ impl WindowApplication {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         state.settings = settings;
         state.dirty = false;
+        state.settings_window_size = settings_window_size.normalized().unwrap_or_default();
+        state.settings_window_dirty = false;
         state.collapsed_session_groups = collapsed_session_groups;
         state.sidebar_dirty = false;
     }
@@ -56,6 +68,31 @@ impl WindowApplication {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .collapsed_session_groups
             .clone()
+    }
+
+    pub(crate) fn settings_window_size(&self) -> SettingsWindowSize {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .settings_window_size
+    }
+
+    pub(crate) fn record_settings_window_size(&self, size: SettingsWindowSize) {
+        let Some(size) = size.normalized() else {
+            return;
+        };
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.settings_window_size != size {
+            state.settings_window_size = size;
+            state.settings_window_dirty = true;
+        }
+    }
+
+    pub(crate) async fn save_settings_window_size(&self) -> Result<(), String> {
+        self.flush_settings_window_size().await
     }
 
     pub(crate) fn record_collapsed_session_groups(&self, groups: &BTreeSet<String>) -> bool {
@@ -91,6 +128,9 @@ impl WindowApplication {
     }
 
     pub(crate) async fn shutdown(&self) {
+        if let Err(error) = self.flush_settings_window_size().await {
+            log::warn!("退出前保存设置与服务窗口尺寸失败: {error}");
+        }
         if let Err(error) = self.flush_sidebar_settings().await {
             tracing::warn!("退出前保存侧栏文件夹状态失败: {error}");
         }

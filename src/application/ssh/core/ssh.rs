@@ -338,7 +338,7 @@ mod runtime {
                     Some(SshChannelEvent::Data(data)) => {
                         let process_started = Instant::now();
                         let responses = model.process(&data);
-                        history.observe_echo(&model);
+                        history.observe_output(&model);
                         perf.record_data(data.len(), process_started.elapsed());
                         let response_count = responses.len();
                         let mut response_bytes = 0usize;
@@ -424,9 +424,6 @@ mod runtime {
             }
         };
 
-        if exit_message.is_some() {
-            history.finish(&model);
-        }
         if frame_dirty || last_frame.command_suggestions.is_some() {
             publish_model(&model, &mut last_frame, content_dirty, None, &mut perf);
         }
